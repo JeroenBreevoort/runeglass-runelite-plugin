@@ -13,7 +13,7 @@ repositories {
 	mavenCentral()
 }
 
-def runeLiteVersion = '1.13.1'
+def runeLiteVersion = '1.13.6'
 def pluginMainClass = 'com.runeglass.runelite.RuneGlassPluginTestClient'
 def developmentMainClass = 'com.runeglass.runelite.RuneGlassDevelopmentClient'
 
@@ -58,6 +58,9 @@ tasks.register('run', JavaExec) {
 	mainClass = pluginMainClass
 
 	jvmArgs '-ea'
+	if (System.getProperty('os.name').toLowerCase().contains('mac')) {
+		jvmArgs '--add-opens=java.desktop/com.apple.eawt=ALL-UNNAMED'
+	}
 	args '--developer-mode', '--debug'
 }
 
@@ -106,7 +109,7 @@ tasks.register('developmentTest', Test) {
 tasks.register('verifyDevelopmentIsolation') {
 	dependsOn 'developmentClasses', 'classes', 'testClasses', 'jar'
 	doLast {
-		['PairingClient', 'SnapshotClient', 'SemanticSnapshotClient', 'DropClient'].each { name ->
+		['PairingClient', 'SnapshotClient', 'SemanticSnapshotClient', 'DropClient', 'AccountModeClient'].each { name ->
 			def classPath = "com/runeglass/runelite/${name}.class"
 			def productionClass = new File(sourceSets.main.output.classesDirs.singleFile, classPath).getText('ISO-8859-1')
 			def developmentClass = new File(sourceSets.development.output.classesDirs.singleFile, classPath).getText('ISO-8859-1')

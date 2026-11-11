@@ -91,7 +91,7 @@ public class DropCaptureTest
 	{
 		for (boolean tradeable : new boolean[]{false, true})
 		{
-			for (long price : new long[]{0, -1, (long) Integer.MAX_VALUE + 1})
+			for (long price : new long[]{0, -1, DropValue.MAX_SAFE + 1})
 			{
 				assertFalse(new DropCapture().capture(loot("Guard", LootRecordType.NPC, new ItemStack(10000, 1)),
 					id -> definition(id, tradeable, -1, -1), id -> price, SESSION, NOW).event().isPresent());
@@ -162,7 +162,7 @@ public class DropCaptureTest
 
 	@Test public void retainsProvenNotedMarketIdWithoutACapturedPrice()
 	{
-		for (long price : new long[]{0, -1, (long) Integer.MAX_VALUE + 1})
+		for (long price : new long[]{0, -1, DropValue.MAX_SAFE + 1})
 		{
 			JsonObject item = event(notedDrop(price).envelope(CONTEXT, "connection")).getAsJsonArray("items").get(0).getAsJsonObject();
 			assertEquals(22125, item.get("itemId").getAsInt());
@@ -208,7 +208,7 @@ public class DropCaptureTest
 		injected.setMetadata(List.of(new ItemStack(995, 1)));
 		assertFalse(new DropCapture().capture(injected, id -> { throw new AssertionError(); }, id -> 0, SESSION, NOW).event().isPresent());
 		DropEvent drop = new DropCapture().capture(loot("Abyssal demon", LootRecordType.NPC, new ItemStack(4151, 1)),
-			id -> definition(id, true, -1, -1), id -> (long) Integer.MAX_VALUE + 1, SESSION, NOW).event().get();
+			id -> definition(id, true, -1, -1), id -> DropValue.MAX_SAFE + 1, SESSION, NOW).event().get();
 		assertEquals("unknown", event(drop.envelope(CONTEXT, "connection")).getAsJsonArray("items").get(0)
 			.getAsJsonObject().getAsJsonObject("value").get("kind").getAsString());
 		assertFalse(new DropCapture().capture(loot("Barrows", LootRecordType.EVENT),
@@ -261,6 +261,65 @@ public class DropCaptureTest
 		assertEquals(DropCaptureResult.Reason.SUBMITTED_FOR_LOCAL_SAVE, notable.submitted(true).reason());
 		assertEquals(DropCaptureResult.Reason.LOCAL_SAVE_UNAVAILABLE, notable.submitted(false).reason());
 		assertTrue(notable.submitted(false).notable());
+	}
+
+	@Test public void capturesLargePricesWithoutChangingTheSelectedQuote()
+	{
+		for (long price : new long[]{2_147_483_648L, 3_525_500_000L, DropValue.MAX_SAFE})
+		{
+			DropCaptureResult result = pricedDrop(price, 1);
+			JsonObject item = event(result.event().get().envelope(CONTEXT, "connection")).getAsJsonArray("items").get(0).getAsJsonObject();
+			assertEquals("ge", item.getAsJsonObject("value").get("kind").getAsString());
+			assertEquals(price, item.getAsJsonObject("value").get("unitPrice").getAsLong());
+			assertEquals(10000, item.get("marketItemId").getAsInt());
+			assertEquals(Long.valueOf(price), result.highestStackGp().get());
+		}
+	}
+
+	@Test public void rejectsUnsafeProductsBeforeTheyCanWrapLong()
+	{
+		for (int quantity : new int[]{2, 2048, Integer.MAX_VALUE})
+			assertThrows(IllegalArgumentException.class, () -> pricedDrop(DropValue.MAX_SAFE, quantity));
+		assertTrue(pricedDrop(DropValue.MAX_SAFE / 2, 2).event().isPresent());
+	}
+
+	@Test public void unsafeEventTotalRejectsTheWholeCaptureRegardlessOfItemOrder()
+	{
+		for (int largeId : new int[]{10000, 10001})
+		{
+			assertThrows(IllegalArgumentException.class, () -> new DropCapture().capture(
+				loot("Guard", LootRecordType.NPC, new ItemStack(10000, 1), new ItemStack(10001, 1)),
+				id -> definition(id, true, -1, -1), id -> id == largeId ? DropValue.MAX_SAFE : 1, SESSION, NOW));
+		}
+	}
+
+	static DropCaptureResult pricedDrop(long price, int quantity)
+	{
+		return new DropCapture().capture(loot("Guard", LootRecordType.NPC, new ItemStack(10000, quantity)),
+			id -> definition(id, true, -1, -1), id -> price, SESSION, NOW);
+	}
+
+	@Test public void archiveChestAcceptsExactEventWithNullMetadataAndUsesValueRetention()
+	{
+		DropCaptureResult result = new DropCapture().capture(archiveLoot(),
+			id -> definition(id, true, -1, -1), id -> { throw new AssertionError(); }, SESSION, NOW);
+		assertTrue(result.event().isPresent());
+		assertFalse(result.notable());
+		JsonObject captured = event(result.event().get().envelope(CONTEXT, "connection"));
+		assertEquals("Fractured Archive", captured.getAsJsonObject("source").get("name").getAsString());
+		assertEquals("event", captured.getAsJsonObject("source").get("type").getAsString());
+		assertEquals(1, captured.get("rollCount").getAsInt());
+		assertFalse(captured.has("sourceCount")); assertFalse(captured.has("continuity"));
+		assertFalse(captured.getAsJsonObject("source").has("npcId"));
+		LootReceived renamed = new LootReceived("The Fractured Archive", -1, LootRecordType.EVENT,
+			List.of(new ItemStack(995, 50_000)), 1, null);
+		assertEquals(DropCaptureResult.Reason.UNSUPPORTED_SOURCE, new DropCapture().capture(renamed,
+			id -> { throw new AssertionError(); }, id -> 0, SESSION, NOW).reason());
+	}
+
+	static LootReceived archiveLoot()
+	{
+		return new LootReceived("Fractured Archive", -1, LootRecordType.EVENT, List.of(new ItemStack(995, 50_000)), 1, null);
 	}
 
 	static DropEvent drop()

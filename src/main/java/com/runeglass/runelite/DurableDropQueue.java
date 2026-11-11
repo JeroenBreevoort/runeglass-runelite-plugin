@@ -223,18 +223,24 @@ final class DurableDropQueue
 				int marketItemId = ProtocolJson.intValue(item, "marketItemId");
 				require(marketItemId > 0 && marketItemId != 995 && ("ge".equals(kind) || "unknown".equals(kind)));
 			}
-			if ("ge".equals(kind))
+			try
 			{
-				int price = ProtocolJson.intValue(value, "unitPrice");
-				require(ProtocolJson.hasExactKeys(value, "kind", "unitPrice") && price >= 0);
-				total += (long) price * quantity;
+				if ("ge".equals(kind))
+				{
+					long price = ProtocolJson.safeLongValue(value, "unitPrice");
+					require(ProtocolJson.hasExactKeys(value, "kind", "unitPrice") && price >= 0);
+					total = DropValue.add(total, DropValue.stack(price, quantity));
+				}
+				else
+				{
+					require(ProtocolJson.hasExactKeys(value, "kind") && Set.of("coins", "untradeable", "unknown").contains(kind));
+					if ("coins".equals(kind)) total = DropValue.add(total, quantity);
+				}
 			}
-			else
+			catch (IllegalArgumentException exception)
 			{
-				require(ProtocolJson.hasExactKeys(value, "kind") && Set.of("coins", "untradeable", "unknown").contains(kind));
-				if ("coins".equals(kind)) total += quantity;
+				throw new IOException("Invalid stored drop", exception);
 			}
-			require(total <= 9_007_199_254_740_991L);
 		}
 	}
 

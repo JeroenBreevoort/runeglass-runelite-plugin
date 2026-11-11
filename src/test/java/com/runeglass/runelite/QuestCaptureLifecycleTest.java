@@ -79,7 +79,7 @@ public class QuestCaptureLifecycleTest
 	{
 		queueRetry();
 		masterEnabled = false;
-		invoke("handleConfigChanged", String.class, "syncEnabled");
+		invoke("handleConfigChanged", String.class, RuneGlassConfig.SYNC_ENABLED_KEY);
 		assertDiscarded();
 	}
 

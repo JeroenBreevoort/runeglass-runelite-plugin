@@ -164,7 +164,7 @@ final class DropHandlerFixture implements AutoCloseable
 		syncEnabled = enabled;
 		net.runelite.client.events.ConfigChanged event = new net.runelite.client.events.ConfigChanged();
 		event.setGroup(RuneGlassConfig.GROUP);
-		event.setKey("syncEnabled");
+		event.setKey(RuneGlassConfig.SYNC_ENABLED_KEY);
 		event.setNewValue(Boolean.toString(enabled));
 		plugin.onConfigChanged(event);
 		drainTransport();

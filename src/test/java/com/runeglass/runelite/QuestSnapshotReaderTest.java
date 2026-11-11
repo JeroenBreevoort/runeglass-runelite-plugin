@@ -41,7 +41,7 @@ public class QuestSnapshotReaderTest
 			throw new AssertionError("Unexpected client read " + method.getName());
 		});
 		Map<Integer, String> states = QuestSnapshotReader.readStates(client);
-		assertEquals(213, seenIds.size());
+		assertEquals(212, seenIds.size());
 		assertEquals("completed", states.get(0));
 		assertEquals("not_started", states.get(1));
 		assertEquals("in_progress", states.get(17));
@@ -49,6 +49,9 @@ public class QuestSnapshotReaderTest
 		assertFalse(states.containsKey(3));
 		assertFalse(states.containsKey(4));
 		assertFalse(seenIds.contains(2));
+		assertFalse(seenIds.contains(21));
+		assertFalse(states.containsKey(21));
+		assertFalse(seenIds.contains(17229));
 	}
 
 	@Test

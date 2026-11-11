@@ -53,6 +53,18 @@ public class DropLootHandlerTest
 		assertNull(fixture.uploads.poll(100, TimeUnit.MILLISECONDS));
 	}
 
+	@Test public void archiveCompletionWithoutDetectedEncounterUploadsLootWithoutCountOrContinuity() throws Exception
+	{
+		fixture.eventBus.post(new net.runelite.api.events.ChatMessage(null, net.runelite.api.ChatMessageType.GAMEMESSAGE,
+			"", "Your completed Fractured Archive count is: <col=ff0000>1</col>.", null, 0));
+		fixture.plugin.onLootReceived(DropCaptureTest.archiveLoot());
+		JsonObject saved = fixture.takeUpload();
+		assertNotNull(saved);
+		assertEquals("Fractured Archive", saved.getAsJsonObject("source").get("name").getAsString());
+		assertFalse(saved.has("sourceCount")); assertFalse(saved.has("continuity"));
+		assertEquals(50_000, saved.getAsJsonArray("items").get(0).getAsJsonObject().get("quantity").getAsInt());
+	}
+
 	@Test public void everyGuardReportsItsReasonWithoutReadingTheLoot() throws Exception
 	{
 		assertBlocked(DropCaptureResult.Reason.SYNC_OFF, () -> fixture.syncEnabled = false, () -> fixture.syncEnabled = true);

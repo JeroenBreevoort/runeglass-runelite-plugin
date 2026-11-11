@@ -25,6 +25,8 @@ final class RuneGlassPanel extends PluginPanel
 {
 	private static final long serialVersionUID = 1L;
 	private static final Color GOLD = new Color(212, 175, 55);
+	private static final String SYNC_NOW = "Sync now";
+	private static final String RETRY_SYNC = "Retry sync";
 	private static final DateTimeFormatter EXPIRY_FORMAT = DateTimeFormatter
 		.ofPattern("HH:mm")
 		.withZone(ZoneId.systemDefault());
@@ -35,9 +37,10 @@ final class RuneGlassPanel extends PluginPanel
 	private final JLabel statusLabel = new JLabel();
 	private final JLabel codeLabel = new JLabel("—", SwingConstants.CENTER);
 	private final JTextArea detailText = textArea("", 5);
+	private final JTextArea bankStatusText = textArea("Bank sync needs RuneGlass sync enabled and a paired character. Open your bank in game to import its items.", 5);
 	private final JTextArea dropStatusText = textArea("Drop history is off. Enable RuneGlass sync in plugin configuration to save 50K+ stacks and notable rewards.", 10);
 	private final JButton actionButton = new JButton();
-	private final JButton manualButton = new JButton("Sync now");
+	private final JButton manualButton = new JButton(SYNC_NOW);
 
 	private boolean stopAction;
 	private boolean dropCaptureAvailable = true;
@@ -120,6 +123,8 @@ final class RuneGlassPanel extends PluginPanel
 		content.add(actionButton);
 		content.add(Box.createRigidArea(new Dimension(0, 14)));
 		content.add(dropStatusText);
+		content.add(Box.createRigidArea(new Dimension(0, 14)));
+		content.add(bankStatusText);
 		add(content, BorderLayout.NORTH);
 		showSyncDisabled();
 	}
@@ -127,6 +132,11 @@ final class RuneGlassPanel extends PluginPanel
 	void showDropStatus(String status)
 	{
 		onEdt(() -> { dropStatus = status; updateDropStatus(); });
+	}
+
+	void showBankStatus(String status)
+	{
+		onEdt(() -> { bankStatusText.setText(status); revalidate(); repaint(); });
 	}
 
 	void showDropCaptureAvailable(boolean available)
@@ -143,6 +153,7 @@ final class RuneGlassPanel extends PluginPanel
 
 	void showSyncDisabled()
 	{
+		showBankStatus("Sync is off. Enable it and accept the sharing warning, including bank items. Bank contents sync only after you open your bank in game.");
 		onEdt(() -> update(
 			"Sync is off",
 			"—",
@@ -301,10 +312,49 @@ final class RuneGlassPanel extends PluginPanel
 			false));
 	}
 
+	void showSyncPaused(SyncPause reason)
+	{
+		Objects.requireNonNull(reason, "reason");
+		String detail;
+		switch (reason)
+		{
+			case UNSUPPORTED_PROFILE:
+				detail = "RuneGlass Sync supports standard-profile worlds only, so nothing was saved. "
+					+ "This connection is kept. Switch to a standard world, then retry.";
+				break;
+			case CHARACTER_UNAVAILABLE:
+				detail = "RuneGlass could not read the logged-in character, so nothing was sent. "
+					+ "This connection is kept. Retry once the character has loaded.";
+				break;
+			default:
+				detail = "This character does not match the one approved in RuneGlass, so nothing was saved. "
+					+ "This connection is kept. Log in to that character or fix it in RuneGlass, then retry.";
+				break;
+		}
+		String finalDetail = detail;
+		onEdt(() -> update(
+			"Sync paused",
+			"PAUSED",
+			finalDetail,
+			"Forget client",
+			true,
+			true,
+			true,
+			true,
+			RETRY_SYNC));
+	}
+
 	void showQuestPaused()
 	{
 		onEdt(() -> update("Connected · quest sync paused", "PARTIAL",
 			"Skills and XP remain connected. Log out and back in to resume quest updates.",
+			"Forget client", true, true, true, true));
+	}
+
+	void showDiaryPaused()
+	{
+		onEdt(() -> update("Connected · diary sync paused", "PARTIAL",
+			"Skills and XP remain connected. Log out and back in to resume diary updates.",
 			"Forget client", true, true, true, true));
 	}
 
@@ -378,6 +428,21 @@ final class RuneGlassPanel extends PluginPanel
 		boolean manualVisible,
 		boolean manualEnabled)
 	{
+		update(status, code, detail, action, enabled, actionStops, manualVisible, manualEnabled, SYNC_NOW);
+	}
+
+	private void update(
+		String status,
+		String code,
+		String detail,
+		String action,
+		boolean enabled,
+		boolean actionStops,
+		boolean manualVisible,
+		boolean manualEnabled,
+		String manualLabel)
+	{
+		manualButton.setText(manualLabel);
 		statusLabel.setText(status);
 		codeLabel.setText(code);
 		detailText.setText(detail);

@@ -101,21 +101,19 @@ final class SyncContext
 
 	static String accountType(int accountType)
 	{
-		switch (accountType)
-		{
-			case 0:
-				return "regular";
-			case 1:
-			case 4:
-				return "ironman";
-			case 2:
-				return "ultimate";
-			case 3:
-			case 5:
-				return "hardcore";
-			default:
-				throw new IllegalStateException("Unsupported account type");
-		}
+		return AccountMode.fromVarbit(accountType).legacyAccountType();
+	}
+
+	SyncContext withLegacyAccountType(String legacyAccountType)
+	{
+		return new SyncContext(
+			sessionId,
+			displayName,
+			legacyAccountType,
+			profileType,
+			pluginVersion,
+			runeLiteVersion,
+			gameRevision);
 	}
 
 	static String profileType(EnumSet<WorldType> worldTypes)

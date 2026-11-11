@@ -745,10 +745,16 @@ final class SnapshotClient
 		}
 	}
 
+	static boolean isRecoverable(Failure failure)
+	{
+		return failure == Failure.BINDING_MISMATCH || failure == Failure.UNSUPPORTED_PROFILE;
+	}
+
 	private void fail(long requestGeneration, Failure failure)
 	{
 		final Listener currentListener;
 		final DurableSnapshotQueue queue;
+		final BigInteger resumeSequence;
 		synchronized (lock)
 		{
 			if (requestGeneration != generation)
@@ -757,6 +763,9 @@ final class SnapshotClient
 			}
 			currentListener = listener;
 			queue = durableQueue;
+			resumeSequence = isRecoverable(failure) && inFlight != null
+				? new BigInteger(inFlight.sequence)
+				: null;
 			generation++;
 			resetLocked();
 		}
@@ -772,6 +781,10 @@ final class SnapshotClient
 		}
 		if (currentListener != null)
 		{
+			if (resumeSequence != null)
+			{
+				currentListener.onNextSequenceChanged(resumeSequence);
+			}
 			currentListener.onFailure(failure);
 		}
 	}

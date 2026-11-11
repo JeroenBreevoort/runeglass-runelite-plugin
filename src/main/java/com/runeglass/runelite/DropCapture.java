@@ -98,21 +98,20 @@ final class DropCapture
 			{
 				marketItemId = valuationComposition.getId();
 				long price = prices.applyAsLong(marketItemId);
-				if (price > Integer.MAX_VALUE) price = 0;
+				if (price > DropValue.MAX_SAFE) price = 0;
 				value.addProperty("kind", price > 0 ? "ge" : "unknown");
 				if (price > 0)
 				{
 					value.addProperty("unitPrice", price);
-					capturedStackGp = price * stack.getValue();
+					capturedStackGp = DropValue.stack(price, stack.getValue());
 				}
 			}
 			if (capturedStackGp != null)
 			{
-				total += capturedStackGp;
+				total = DropValue.add(total, capturedStackGp);
 				valuedStacks++;
 				highestStackGp = highestStackGp == null ? capturedStackGp : Math.max(highestStackGp, capturedStackGp);
 			}
-			if (total > 9_007_199_254_740_991L) throw new IllegalArgumentException("Reward value overflow");
 			JsonObject item = new JsonObject();
 			item.addProperty("itemId", itemId);
 			if (marketItemId > 0) item.addProperty("marketItemId", marketItemId);

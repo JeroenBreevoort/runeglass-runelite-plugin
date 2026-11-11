@@ -34,10 +34,15 @@ public class RuneGlassPanelLayoutTest
 			states.add(() -> panel.showUploading(8));
 			states.add(() -> panel.showSynced(Instant.parse("2026-08-24T14:15:00Z")));
 			states.add(panel::showRetrying);
+			states.add(() -> panel.showBankStatus("Bank upload delayed. Retrying the last observed bank; opening RuneGlass cannot refresh it."));
 			states.add(() -> panel.showDropStatus("Drops waiting to retry. 10000 drop events saved locally, waiting to sync. Some local records need attention and have not been uploaded. Some drops in this session could not be saved."));
 			states.add(() -> panel.showFailure(PairingClient.Failure.CONNECTION_LIMIT));
 			states.add(() -> panel.showSnapshotFailure(
 				SnapshotClient.Failure.BINDING_MISMATCH));
+			for (SyncPause reason : SyncPause.values())
+			{
+				states.add(() -> panel.showSyncPaused(reason));
+			}
 
 			for (Runnable state : states)
 			{
@@ -65,10 +70,39 @@ public class RuneGlassPanelLayoutTest
 		});
 	}
 
+	@Test
+	public void pausedSyncKeepsTheConnectionAndOffersRetryOrForget() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() ->
+		{
+			RuneGlassPanel panel = new RuneGlassPanel(() -> { }, () -> { }, () -> { });
+			for (SyncPause reason : SyncPause.values())
+			{
+				panel.showSyncPaused(reason);
+				String detail = descendants(panel, JTextArea.class).stream()
+					.map(JTextArea::getText)
+					.reduce("", (left, right) -> left + " " + right);
+				assertTrue(detail, detail.contains("This connection is kept"));
+				assertFalse(detail, detail.contains("Pair again"));
+				List<String> visibleButtons = new ArrayList<>();
+				for (JButton button : descendants(panel, JButton.class))
+				{
+					if (button.isVisible() && button.isEnabled())
+					{
+						visibleButtons.add(button.getText());
+					}
+				}
+				assertEquals(List.of("Retry sync", "Forget client"), visibleButtons);
+			}
+			panel.showConnected();
+			assertTrue(descendants(panel, JButton.class).stream().anyMatch(button -> "Sync now".equals(button.getText())));
+		});
+	}
+
 	private static void assertReadable(RuneGlassPanel panel)
 	{
 		List<JTextArea> textAreas = descendants(panel, JTextArea.class);
-		assertEquals(3, textAreas.size());
+		assertEquals(4, textAreas.size());
 		for (JTextArea textArea : textAreas)
 		{
 			assertTrue("Text must use the sidebar width", textArea.getWidth() >= 190);

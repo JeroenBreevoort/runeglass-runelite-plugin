@@ -16,6 +16,37 @@ public class DropCountParserTest
 		assertCount("Your Tempoross kill count is: 60.", "tempoross", 60, "completion");
 	}
 
+	@Test public void archiveUpstreamMessagesUseTheCanonicalCompletionCounter()
+	{
+		assertCount("Your completed Fractured Archive count is: <col=ff0000>1</col>.", "the-fractured-archive", 1, "completion");
+		assertCount("Your completed Fractured Archive count is: <col=ff0000>3</col>.", "the-fractured-archive", 3, "completion");
+		assertCount("Your completed The Fractured Archive count is: 3.", "the-fractured-archive", 3, "completion");
+		assertNull(DropCountParser.parse("The Fractured Archive: Total completion time: <col=ef1020>2:25.80</col> (new personal best)"));
+		assertNull(DropCountParser.parse("Your completed Fractured Archive: Practice Mode count is: 1."));
+		DropCounterRegistry.Counter counter = DropCounterRegistry.byKey("the-fractured-archive");
+		assertTrue(counter.raid()); assertEquals("Fractured Archive", counter.raidFamily());
+		assertTrue(counter.matches("event", "Fractured Archive"));
+		assertFalse(counter.matches("event", "The Fractured Archive"));
+		assertFalse(counter.matches("npc", "Fractured Archive"));
+	}
+
+	@Test public void allExistingRaidModesKeepTheirCanonicalFamily()
+	{
+		for (String[] group : new String[][]{
+			{"Chambers of Xeric", "chambers-of-xeric", "chambers-of-xeric-challenge-mode"},
+			{"Theatre of Blood", "theatre-of-blood", "theatre-of-blood-entry-mode", "theatre-of-blood-hard-mode"},
+			{"Tombs of Amascut", "tombs-of-amascut", "tombs-of-amascut-entry-mode", "tombs-of-amascut-expert-mode"}})
+		{
+			for (int i = 1; i < group.length; i++)
+			{
+				DropCounterRegistry.Counter counter = DropCounterRegistry.byKey(group[i]);
+				assertTrue(counter.raid()); assertEquals(group[0], counter.raidFamily());
+			}
+		}
+		assertFalse(DropCounterRegistry.byKey("doom-of-mokhaiotl").raid());
+		assertNull(DropCounterRegistry.byKey("doom-of-mokhaiotl").raidFamily());
+	}
+
 	@Test public void everyRegisteredCounterHasAParserPathWithoutDependingOnRatedItems()
 	{
 		for (DropCounterRegistry.Counter counter : DropCounterRegistry.COUNTERS)

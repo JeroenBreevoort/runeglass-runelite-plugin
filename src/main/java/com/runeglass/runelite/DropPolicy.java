@@ -13,6 +13,7 @@ final class DropPolicy
 		"Chambers of Xeric",
 		"Theatre of Blood",
 		"Tombs of Amascut",
+		"Fractured Archive",
 		"Clue Scroll (Beginner)",
 		"Clue Scroll (Easy)",
 		"Clue Scroll (Medium)",

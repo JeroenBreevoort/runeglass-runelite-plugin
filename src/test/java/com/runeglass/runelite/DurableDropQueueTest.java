@@ -2,6 +2,7 @@ package com.runeglass.runelite;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -146,6 +147,77 @@ public class DurableDropQueueTest
 		DropCaptureTest.event(maximum).getAsJsonArray("items").get(0).getAsJsonObject().addProperty("marketItemId", Integer.MAX_VALUE);
 		queue.append(maximum);
 		assertEquals(maximum, queue.batch(false).get(0).body);
+	}
+
+	@Test public void safePricesAndLegacyZeroRoundTripExactly() throws Exception
+	{
+		Filepath root = root();
+		DurableDropQueue queue = new DurableDropQueue(root, "connection", gson);
+		for (long price : new long[]{0, Integer.MAX_VALUE, 3_525_500_000L, DropValue.MAX_SAFE})
+		{
+			JsonObject body = pricedBody();
+			firstItem(body).getAsJsonObject("value").addProperty("unitPrice", price);
+			queue.append(body);
+		}
+		DurableDropQueue restored = new DurableDropQueue(root, "connection", gson);
+		assertFalse(restored.hasDamagedRecords());
+		assertEquals(4, restored.size());
+		assertEquals(DurableDropQueue.payload(queue.batch(false)), DurableDropQueue.payload(restored.batch(false)));
+	}
+
+	@Test public void malformedPricesAreRejectedBeforeSavingAndQuarantinedOnRestart() throws Exception
+	{
+		for (String raw : List.of("9007199254740992", "99999999999999999", "9223372036854775808",
+			"-1", "-0", "1.5", "1.0", "1e3", "1E+3", "null", "true", "\"123\"", "{}", "[]"))
+		{
+			Filepath root = root();
+			DurableDropQueue queue = new DurableDropQueue(root, "connection", gson);
+			JsonObject body = pricedBody();
+			queue.append(body);
+			queue.append(DropCaptureTest.drop().envelope(DropCaptureTest.CONTEXT, "connection"));
+			firstItem(body).getAsJsonObject("value").add("unitPrice", gson.fromJson(raw, JsonElement.class));
+			assertThrows(raw, java.io.IOException.class, () -> queue.append(body));
+			Files.writeString(TestStorage.path(queue.batch(false).get(0).path), gson.toJson(body));
+			DurableDropQueue restored = new DurableDropQueue(root, "connection", gson);
+			assertTrue(raw, restored.hasDamagedRecords());
+			assertEquals(raw, 1, restored.size());
+		}
+	}
+
+	@Test public void unsafeStacksAndTotalsCannotWrapOrBecomeUnknown() throws Exception
+	{
+		DurableDropQueue queue = new DurableDropQueue(root(), "connection", gson);
+		for (int quantity : new int[]{2, 2048, Integer.MAX_VALUE})
+		{
+			JsonObject body = pricedBody();
+			firstItem(body).addProperty("quantity", quantity);
+			firstItem(body).getAsJsonObject("value").addProperty("unitPrice", DropValue.MAX_SAFE);
+			assertThrows(java.io.IOException.class, () -> queue.append(body));
+		}
+		for (boolean coinsFirst : new boolean[]{false, true})
+		{
+			JsonObject body = pricedBody();
+			JsonObject item = firstItem(body);
+			item.getAsJsonObject("value").addProperty("unitPrice", DropValue.MAX_SAFE);
+			JsonObject coins = DropCaptureTest.event(DropCaptureTest.drop().envelope(DropCaptureTest.CONTEXT, "connection"))
+				.getAsJsonArray("items").get(0).getAsJsonObject();
+			coins.addProperty("quantity", 1);
+			JsonArray items = new JsonArray();
+			items.add(coinsFirst ? coins : item); items.add(coinsFirst ? item : coins);
+			DropCaptureTest.event(body).add("items", items);
+			assertThrows(java.io.IOException.class, () -> queue.append(body));
+		}
+		assertEquals(0, queue.size());
+	}
+
+	private static JsonObject pricedBody()
+	{
+		return DropCaptureTest.pricedDrop(3_525_500_000L, 1).event().get().envelope(DropCaptureTest.CONTEXT, "connection");
+	}
+
+	private static JsonObject firstItem(JsonObject body)
+	{
+		return DropCaptureTest.event(body).getAsJsonArray("items").get(0).getAsJsonObject();
 	}
 
 	@Test public void boundedBatchSplitsByCountAndUtf8BytesWithoutDroppingEvents() throws Exception

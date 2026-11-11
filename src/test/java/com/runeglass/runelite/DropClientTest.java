@@ -196,6 +196,23 @@ public class DropClientTest
 		await(() -> queueSize("connection") == 0);
 	}
 
+	@Test public void capturedLargePriceSurvivesQueueRestartAndUpload() throws Exception
+	{
+		JsonObject captured = DropCaptureTest.pricedDrop(3_525_500_000L, 2).event().get()
+			.envelope(DropCaptureTest.CONTEXT, "connection");
+		new DurableDropQueue(storage, "connection", gson).append(captured);
+		transport.pause();
+		transport = transport(storage);
+		server.setDispatcher(new Dispatcher() { @Override public MockResponse dispatch(RecordedRequest request) { return accepted(request, false); } });
+		transport.connect(credentials, DropCaptureTest.CONTEXT);
+		JsonObject uploaded = gson.fromJson(body(take()), JsonObject.class);
+		assertEquals(captured, uploaded);
+		assertEquals(3_525_500_000L, DropCaptureTest.event(uploaded).getAsJsonArray("items").get(0)
+			.getAsJsonObject().getAsJsonObject("value").get("unitPrice").getAsLong());
+		await(() -> queueSize("connection") == 0);
+		assertEquals(0, invalid.get());
+	}
+
 	@Test public void restartAfterLostAcknowledgementResendsSameEvent() throws Exception
 	{
 		server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST));

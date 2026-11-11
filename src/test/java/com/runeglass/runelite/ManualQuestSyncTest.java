@@ -42,6 +42,7 @@ import static org.junit.Assert.assertTrue;
 public class ManualQuestSyncTest
 {
 	private static final Instant BEFORE = Instant.parse("2026-10-07T12:00:00Z");
+	private static final int READABLE_QUEST_COUNT = 212;
 	private final BlockingQueue<Instant> accepted = new LinkedBlockingQueue<>();
 	private final BlockingQueue<Boolean> retries = new LinkedBlockingQueue<>();
 	private final BlockingQueue<SemanticSnapshotClient.Failure> failures = new LinkedBlockingQueue<>();
@@ -161,7 +162,7 @@ public class ManualQuestSyncTest
 		assertNotEquals(previous.getSnapshotId(), body.get("snapshotId").getAsString());
 		assertFalse(Instant.parse(body.get("observedAt").getAsString()).isBefore(startedAt));
 		assertProgress(body, 1, "completed");
-		assertEquals(QuestCatalog.ids().length, scriptReads);
+		assertEquals(READABLE_QUEST_COUNT, scriptReads);
 		assertEquals(1, pointReads);
 		assertNotNull(accepted.poll(3, TimeUnit.SECONDS));
 		assertFalse(reducer.observe(Instant.now(), 1, Map.of(17, "completed")).isPresent());
@@ -251,7 +252,7 @@ public class ManualQuestSyncTest
 		captureAutomaticBaseline();
 		questStatus = -1;
 		manualSync();
-		assertEquals(2 * QuestCatalog.ids().length, scriptReads);
+		assertEquals(2 * READABLE_QUEST_COUNT, scriptReads);
 		assertEquals(1, pointReads);
 		assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS));
 		questStatus = 2;
@@ -265,7 +266,7 @@ public class ManualQuestSyncTest
 		captureAutomaticBaseline();
 		questPoints = -1;
 		manualSync();
-		assertEquals(2 * QuestCatalog.ids().length, scriptReads);
+		assertEquals(2 * READABLE_QUEST_COUNT, scriptReads);
 		assertEquals(2, pointReads);
 		assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS));
 		questPoints = 2;
@@ -277,13 +278,13 @@ public class ManualQuestSyncTest
 	{
 		captureAutomaticBaseline();
 		manualSync();
-		assertEquals(2 * QuestCatalog.ids().length, scriptReads);
-		plugin.onVarbitChanged(null);
+		assertEquals(2 * READABLE_QUEST_COUNT, scriptReads);
+		plugin.onVarbitChanged(new net.runelite.api.events.VarbitChanged());
 		questPoints = 2;
 		for (int tick = 0; tick < 49; tick++) plugin.onGameTick(null);
-		assertEquals(2 * QuestCatalog.ids().length, scriptReads);
+		assertEquals(2 * READABLE_QUEST_COUNT, scriptReads);
 		plugin.onGameTick(null);
-		assertEquals(3 * QuestCatalog.ids().length, scriptReads);
+		assertEquals(3 * READABLE_QUEST_COUNT, scriptReads);
 	}
 
 	@Test

@@ -11,7 +11,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -283,6 +285,84 @@ public class SnapshotClientTest
 		assertEquals(SnapshotClient.Failure.BINDING_MISMATCH, failure.get());
 		assertFalse(client.publish(snapshot()));
 		assertEquals(1, server.getRequestCount());
+	}
+
+	@Test
+	public void recoverableRejectionsDiscardRejectedBatchesAndReportTheFirstUnacceptedSequence() throws Exception
+	{
+		assertRecoverableRejection(403, "binding_mismatch", SnapshotClient.Failure.BINDING_MISMATCH);
+		assertRecoverableRejection(403, "scope_denied", SnapshotClient.Failure.BINDING_MISMATCH);
+		assertRecoverableRejection(422, "unsupported_profile", SnapshotClient.Failure.UNSUPPORTED_PROFILE);
+	}
+
+	@Test
+	public void hardFailuresNeverRewindTheSequence() throws Exception
+	{
+		server.enqueue(new MockResponse()
+			.setResponseCode(401)
+			.setHeader("Content-Type", "application/json")
+			.setBody("{\"protocolVersion\":1,\"error\":\"invalid_connection_credential\"}"));
+		BlockingQueue<BigInteger> sequences = new LinkedBlockingQueue<>();
+		CountDownLatch failed = new CountDownLatch(1);
+		AtomicReference<SnapshotClient.Failure> failure = new AtomicReference<>();
+		assertTrue(client.connect(credentials(), context(), BigInteger.valueOf(5), queue,
+			sequenceListener(sequences, failed, failure)));
+		assertTrue(client.publish(snapshot()));
+		assertNotNull(takeRequest());
+		assertTrue(failed.await(3, TimeUnit.SECONDS));
+		assertEquals(SnapshotClient.Failure.INVALID_CONNECTION, failure.get());
+		assertEquals(BigInteger.valueOf(6), sequences.poll(1, TimeUnit.SECONDS));
+		assertNull(sequences.poll(200, TimeUnit.MILLISECONDS));
+		assertFalse(SnapshotClient.isRecoverable(SnapshotClient.Failure.INVALID_CONNECTION));
+		assertFalse(SnapshotClient.isRecoverable(SnapshotClient.Failure.REJECTED_BATCH));
+		assertFalse(SnapshotClient.isRecoverable(SnapshotClient.Failure.PROTOCOL_ERROR));
+	}
+
+	private void assertRecoverableRejection(int code, String error, SnapshotClient.Failure expected) throws Exception
+	{
+		client.cancel();
+		queue.clear();
+		client = client(server.url("/"));
+		server.enqueue(new MockResponse()
+			.setResponseCode(code)
+			.setHeader("Content-Type", "application/json")
+			.setBody("{\"protocolVersion\":1,\"error\":\"" + error + "\"}"));
+		BlockingQueue<BigInteger> sequences = new LinkedBlockingQueue<>();
+		CountDownLatch failed = new CountDownLatch(1);
+		AtomicReference<SnapshotClient.Failure> failure = new AtomicReference<>();
+		assertTrue(client.connect(credentials(), context(), BigInteger.valueOf(5), queue,
+			sequenceListener(sequences, failed, failure)));
+		assertTrue(client.publish(snapshot()));
+
+		RecordedRequest rejected = takeRequest();
+		assertSequenceAndReason(rejected, "5", "login_baseline");
+		assertTrue(failed.await(3, TimeUnit.SECONDS));
+		assertEquals(expected, failure.get());
+		assertEquals(BigInteger.valueOf(6), sequences.poll(1, TimeUnit.SECONDS));
+		assertEquals(BigInteger.valueOf(5), sequences.poll(1, TimeUnit.SECONDS));
+		assertEquals(0, queue.size());
+		assertTrue(SnapshotClient.isRecoverable(expected));
+		assertFalse(client.publish(snapshot()));
+		assertNull(server.takeRequest(300, TimeUnit.MILLISECONDS));
+	}
+
+	private static SnapshotClient.Listener sequenceListener(
+		BlockingQueue<BigInteger> sequences,
+		CountDownLatch failed,
+		AtomicReference<SnapshotClient.Failure> failure)
+	{
+		return new SnapshotClient.Listener()
+		{
+			@Override public void onUploading(int recordCount) { }
+			@Override public void onAccepted(Instant serverTime) { throw new AssertionError("Rejected batch was accepted"); }
+			@Override public void onRetryScheduled() { throw new AssertionError("Rejected batch was retried"); }
+			@Override public void onNextSequenceChanged(BigInteger nextSequence) { sequences.add(nextSequence); }
+			@Override public void onFailure(SnapshotClient.Failure nextFailure)
+			{
+				failure.set(nextFailure);
+				failed.countDown();
+			}
+		};
 	}
 
 	@Test

@@ -35,6 +35,7 @@ public class RuneGlassConfigTest
 
 		ConfigItem item = RuneGlassConfig.class.getMethod("syncEnabled").getAnnotation(ConfigItem.class);
 		assertEquals(RuneGlassConfig.THIRD_PARTY_WARNING, item.warning());
+		assertEquals("syncEnabled", item.keyName());
 
 		String warning = RuneGlassConfig.THIRD_PARTY_WARNING;
 		assertTrue(warning.length() <= 300);
@@ -42,15 +43,16 @@ public class RuneGlassConfigTest
 		{
 			assertTrue(line.length() <= 80);
 		}
-		for (String disclosure : new String[]{"character name/type", "skills/XP", "bird house and farming timers", "quests",
-			"3D appearance", "valuable drops with kill counts and collection-log", "version information and IP address",
+		for (String disclosure : new String[]{"character name/type", "skills/XP", "bird house and farming timers", "quests", "diaries",
+			"bank items", "3D appearance", "valuable drops, kill counts", "collection-log evidence", "versions and IP address",
 			"RuneGlass, a third-party", "not controlled or verified by RuneLite developers"})
 		{
 			assertTrue(disclosure, warning.contains(disclosure));
 		}
 
 		String description = item.description();
-		for (String disclosure : new String[]{"quest states and quest points", "item stack worth at least 50,000 GP",
+		for (String disclosure : new String[]{"quest states and quest points", "achievement diary progress", "item stack worth at least 50,000 GP",
+			"bank item IDs, names, quantities and item details", "only after opening the bank in game",
 			"curated notable reward", "kill count, raid mode, collection-log evidence and notification settings",
 			"Loot Tracker must be enabled", "No raw varbits, game messages, location history, other players or screenshots",
 			"stops all uploads and discards unsent data", "delete stored data in RuneGlass settings"})

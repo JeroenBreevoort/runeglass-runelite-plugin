@@ -122,6 +122,30 @@ public class DropCorrelatorTest
 		assertNull(completed.get(0).count);
 	}
 
+	@Test public void archiveMissingOrWrongEncounterNeverLinksEvenAdjacentCompletionMessages()
+	{
+		for (String encounter : new String[]{null, "Chambers of Xeric:run", "Theatre of Blood:run", "Tombs of Amascut:run", "instance:run"})
+		{
+			for (boolean countFirst : new boolean[]{false, true})
+			{
+				correlator.clear(); completed.clear(); correlator.context(0, "enabled", encounter);
+				DropCountParser.Count count = DropCountParser.parse("Your completed Fractured Archive count is: <col=ff0000>1</col>.");
+				if (countFirst) correlator.count(count, 10, 10 * SECOND, encounter);
+				DropCaptureResult captured = new DropCapture().capture(DropCaptureTest.archiveLoot(),
+					id -> DropCaptureTest.definition(id, true, -1, -1), id -> 0, DropCaptureTest.SESSION, DropCaptureTest.NOW);
+				correlator.loot(captured, 10, 10 * SECOND, encounter, completed::add);
+				if (!countFirst) correlator.count(count, 10, 10 * SECOND, encounter);
+				correlator.advance(21, 21 * SECOND, completed::add);
+				assertEquals(1, completed.size());
+				DropCorrelator.Completed result = completed.get(0);
+				assertNull(result.count);
+				JsonObject frozen = DropCaptureTest.event(result.result.event().get().freeze(result.count, null,
+					result.collectionLog, result.newSlots).envelope(DropCaptureTest.CONTEXT, "connection"));
+				assertFalse(frozen.has("sourceCount")); assertFalse(frozen.has("continuity"));
+			}
+		}
+	}
+
 	@Test public void barrowsAndClueTiersUseIndependentCountersAndLowRewardsStillObserveCounts()
 	{
 		for (String key : new String[]{"barrows-chests", "clue-scrolls-medium", "clue-scrolls-hard"})

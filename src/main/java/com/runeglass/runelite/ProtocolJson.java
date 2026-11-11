@@ -75,6 +75,16 @@ final class ProtocolJson
 		return value.getAsString();
 	}
 
+	static long safeLongValue(JsonObject body, String key)
+	{
+		JsonElement value = body.get(key);
+		if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) return -1;
+		String serialized = value.toString();
+		if (!serialized.matches("^(0|[1-9][0-9]{0,15})$")) return -1;
+		long parsed = Long.parseLong(serialized);
+		return parsed <= DropValue.MAX_SAFE ? parsed : -1;
+	}
+
 	static int intValue(JsonObject body, String key)
 	{
 		JsonElement value = body.get(key);

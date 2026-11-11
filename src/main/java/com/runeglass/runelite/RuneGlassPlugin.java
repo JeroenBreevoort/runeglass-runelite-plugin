@@ -29,14 +29,23 @@ import net.runelite.api.Skill;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
+import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.api.events.PlayerChanged;
 import net.runelite.api.events.StatChanged;
 import net.runelite.api.events.VarbitChanged;
+import net.runelite.api.events.WidgetClosed;
+import net.runelite.api.events.WidgetLoaded;
+import net.runelite.api.gameval.InterfaceID;
+import net.runelite.api.gameval.InventoryID;
+import net.runelite.api.gameval.VarbitID;
+import net.runelite.api.widgets.Widget;
 import net.runelite.client.config.ConfigManager;
+import net.runelite.client.config.ConfigProfile;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.events.ConfigChanged;
+import net.runelite.client.events.ProfileChanged;
 import net.runelite.client.config.RuneScapeProfileType;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
@@ -54,7 +63,7 @@ import org.slf4j.LoggerFactory;
 
 @PluginDescriptor(
 	name = "RuneGlass",
-	description = "Synchronizes your current character's skills, XP, and opted-in timers, quests and drops with RuneGlass",
+	description = "Synchronizes your current character's skills, XP, bank, timers, quests, diaries and drops with RuneGlass",
 	tags = {"mobile", "progress", "skills", "xp", "timers", "sync"},
 	internalName = "runeglass",
 	legacyDataDirectory = "runeglass"
@@ -101,6 +110,7 @@ public class RuneGlassPlugin extends Plugin
 
 	@Inject
 	private ConfigManager configManager;
+	private Long consentProfileId;
 
 	@Inject
 	private EventBus eventBus;
@@ -112,13 +122,23 @@ public class RuneGlassPlugin extends Plugin
 	private final LoginBaselineGate baselineGate = new LoginBaselineGate();
 	private final BirdHouseSnapshotReducer birdHouseReducer = new BirdHouseSnapshotReducer();
 	private final QuestSnapshotReducer questReducer = new QuestSnapshotReducer();
+	private final BankCapture bankCapture = new BankCapture();
+	private final DiarySnapshotReducer diaryReducer = new DiarySnapshotReducer();
 	private final FarmingPatchSnapshotReducer farmingPatchReducer = new FarmingPatchSnapshotReducer();
 	private PairingClient pairingClient;
 	private SnapshotClient snapshotClient;
 	private SemanticSnapshotClient<BirdHouseSnapshot> birdHouseClient;
 	private SemanticSnapshotClient<QuestSnapshot> questClient;
+	private SemanticSnapshotClient<BankSnapshot> bankClient;
+	private SemanticSnapshotClient<DiarySnapshot> diaryClient;
 	private SemanticSnapshotClient<FarmingPatchSnapshot> farmingPatchClient;
 	private SemanticSnapshotClient<AppearanceSnapshot> appearanceClient;
+	private AccountModeClient accountModeClient;
+	private final AccountModeTracker accountModeTracker = new AccountModeTracker();
+	private SyncContext accountModeContext;
+	private long transportEpoch;
+	private PairingClient.Credentials pausedCredentials;
+	private SyncPause pauseReason;
 	private ConnectionStateStore connectionStateStore;
 	private DropClient dropClient;
 	private volatile Object storageRequest;
@@ -151,6 +171,10 @@ public class RuneGlassPlugin extends Plugin
 		questClient = SemanticSnapshotClient.create(httpClient, gson, executor, "runelite/v1/quests",
 			(context, connectionId, snapshot) -> SemanticSnapshotPayload.create(context, connectionId,
 				snapshot.getSnapshotId(), snapshot.getObservedAt(), "progress", snapshot.getProgress()));
+		bankClient = SemanticSnapshotClient.create(httpClient, gson, executor, "runelite/v1/bank",
+			BankSnapshot::payload, 512 * 1_024);
+		diaryClient = SemanticSnapshotClient.create(httpClient, gson, executor, "runelite/v1/diaries",
+			(context, connectionId, snapshot) -> snapshot.toPayload(context, connectionId));
 		birdHouseClient = SemanticSnapshotClient.create(
 			httpClient,
 			gson,
@@ -181,10 +205,13 @@ public class RuneGlassPlugin extends Plugin
 			executor,
 			"runelite/v1/appearance",
 			AppearanceSnapshotPayload::create);
+		accountModeClient = AccountModeClient.create(httpClient, gson, executor);
 		panel = new RuneGlassPanel(
 			() -> clientThread.invokeLater(this::startPairing),
 			() -> clientThread.invokeLater(this::stopPairing),
 			() -> clientThread.invokeLater(this::requestManualSync));
+		consentProfileId = currentConfigProfileId();
+		SyncConsent.requireCurrent(configManager, config.syncEnabled());
 		panel.showDropCaptureAvailable(lootTrackerRunning);
 		if (config.syncEnabled())
 		{
@@ -324,6 +351,9 @@ public class RuneGlassPlugin extends Plugin
 		{
 			appearanceClient.discard();
 		}
+		discardAccountMode();
+		transportEpoch++;
+		clearPause();
 		birdHouseReducer.reset();
 		farmingPatchReducer.reset();
 		if (navigationButton != null)
@@ -336,8 +366,11 @@ public class RuneGlassPlugin extends Plugin
 		snapshotClient = null;
 		birdHouseClient = null;
 		questClient = null;
+		bankClient = null;
+		diaryClient = null;
 		farmingPatchClient = null;
 		appearanceClient = null;
+		accountModeClient = null;
 		connectionStateStore = null;
 		dropClient = null;
 		storageDirectory = null;
@@ -416,9 +449,12 @@ public class RuneGlassPlugin extends Plugin
 		advanceDropEvidence();
 		session.poll(Instant.now()).ifPresent(this::publishLocally);
 		captureQuests(false);
+		publishBankObservation();
+		captureDiaries(false);
 		captureBirdHouses();
 		captureFarmingPatch();
 		captureAppearanceWhenStable();
+		captureAccountMode();
 	}
 
 	boolean needsProfileRestart(String currentProfileKey)
@@ -444,7 +480,91 @@ public class RuneGlassPlugin extends Plugin
 		if (config.syncEnabled() && session.isActive())
 		{
 			questReducer.markDirty();
+			diaryReducer.onVariableChanged(event.getVarpId());
 		}
+	}
+
+	@Subscribe
+	public void onItemContainerChanged(ItemContainerChanged event)
+	{
+		if (event.getContainerId() != InventoryID.BANK || !canCaptureBank()) return;
+		try
+		{
+			bankCapture.observe(new BankSnapshot(Instant.now(),
+				BankSnapshotReader.read(event.getItemContainer().getItems(), itemManager::getItemComposition)),
+				isBankVisible());
+		}
+		catch (IllegalArgumentException exception)
+		{
+			bankCapture.reset();
+			if (panel != null) panel.showBankStatus("Bank snapshot unavailable. Reopen your bank to try again.");
+		}
+	}
+
+	@Subscribe
+	public void onWidgetLoaded(WidgetLoaded event)
+	{
+		if (event.getGroupId() == InterfaceID.BANKMAIN) bankCapture.opened();
+	}
+
+	@Subscribe
+	public void onWidgetClosed(WidgetClosed event)
+	{
+		if (event.getGroupId() == InterfaceID.BANKMAIN) bankCapture.closed();
+	}
+
+	private boolean canCaptureBank()
+	{
+		return bankClient != null && bankClient.isConnected() && config.syncEnabled()
+			&& session.isActive() && !baselineGate.isWaiting() && activeCredentials != null
+			&& client.getGameState() == GameState.LOGGED_IN && client.getLocalPlayer() != null
+			&& !needsProfileRestart(configManager.getRSProfileKey());
+	}
+
+	private boolean isBankVisible()
+	{
+		Widget bank = client.getWidget(InterfaceID.Bankmain.ITEMS);
+		return bank != null && !bank.isHidden();
+	}
+
+	private void publishBankObservation()
+	{
+		if (!canCaptureBank()) return;
+		bankCapture.poll(isBankVisible()).ifPresent(bankClient::publish);
+	}
+
+	private void discardBankCapture()
+	{
+		bankCapture.reset();
+		if (bankClient != null) bankClient.discard();
+	}
+
+	private void connectBankTransport(long epoch, PairingClient.Credentials credentials, SyncContext context)
+	{
+		if (!config.syncEnabled() || bankClient == null || !"standard".equals(context.getProfileType())
+			|| activeCredentials == null || !activeCredentials.sameConnection(credentials)) return;
+		bankCapture.reset();
+		if (panel != null) panel.showBankStatus("Open your bank in game to sync its items. Last seen items stay in RuneGlass until you open it again.");
+		bankClient.connect(credentials, context, new SemanticSnapshotClient.Listener()
+		{
+			@Override public void onAccepted(Instant serverTime)
+			{
+				showTransportStatus(epoch, credentials, currentPanel -> currentPanel.showBankStatus("Bank synced. It updates only while your bank is open in game."));
+			}
+			@Override public void onRetryScheduled()
+			{
+				showTransportStatus(epoch, credentials, currentPanel -> currentPanel.showBankStatus("Bank upload delayed. Retrying the last observed bank; opening RuneGlass cannot refresh it."));
+			}
+			@Override public void onFailure(SemanticSnapshotClient.Failure failure)
+			{
+				clientThread.invokeLater(() ->
+				{
+					if (handleSharedSemanticFailure(epoch, credentials, failure, "bank")) return;
+					discardBankCapture();
+					if (panel != null) panel.showBankStatus("Bank sync paused. Reconnect RuneGlass to try again.");
+				});
+			}
+		});
 	}
 
 	@Subscribe
@@ -455,8 +575,23 @@ public class RuneGlassPlugin extends Plugin
 			return;
 		}
 		String key = event.getKey();
-		if ("syncEnabled".equals(key) && !config.syncEnabled())
+		if (RuneGlassConfig.SYNC_ENABLED_KEY.equals(key) && config.syncEnabled())
 		{
+			Long profileId = currentConfigProfileId();
+			if (profileId == null || !profileId.equals(consentProfileId))
+			{
+				consentProfileId = profileId;
+				SyncConsent.requireCurrent(configManager, true);
+			}
+			else
+			{
+				SyncConsent.acceptCurrent(configManager);
+			}
+		}
+		if (RuneGlassConfig.SYNC_ENABLED_KEY.equals(key) && !config.syncEnabled())
+		{
+			if (bankClient != null) bankClient.discard();
+			if (diaryClient != null) diaryClient.discard();
 			stopDropChat();
 			if (dropClient != null)
 			{
@@ -466,9 +601,23 @@ public class RuneGlassPlugin extends Plugin
 		clientThread.invokeLater(() -> handleConfigChanged(key));
 	}
 
+	@Subscribe
+	public void onProfileChanged(ProfileChanged event)
+	{
+		consentProfileId = currentConfigProfileId();
+		SyncConsent.requireCurrent(configManager, config.syncEnabled());
+		clientThread.invokeLater(() -> handleConfigChanged(RuneGlassConfig.SYNC_ENABLED_KEY));
+	}
+
+	private Long currentConfigProfileId()
+	{
+		ConfigProfile profile = configManager.getProfile();
+		return profile == null ? null : profile.getId();
+	}
+
 	private void handleConfigChanged(String key)
 	{
-		if (!"syncEnabled".equals(key))
+		if (!RuneGlassConfig.SYNC_ENABLED_KEY.equals(key))
 		{
 			return;
 		}
@@ -479,6 +628,8 @@ public class RuneGlassPlugin extends Plugin
 			if (dropClient != null) dropClient.discardAll();
 			session.cancel();
 			discardQuestCapture();
+			discardBankCapture();
+			discardDiaryCapture();
 			baselineGate.cancel();
 			pairingClient.cancel();
 			snapshotClient.discard();
@@ -494,6 +645,9 @@ public class RuneGlassPlugin extends Plugin
 			{
 				appearanceClient.discard();
 			}
+			discardAccountMode();
+			transportEpoch++;
+			discardPausedConnection();
 			birdHouseReducer.reset();
 			farmingPatchReducer.reset();
 			resetAppearanceCapture();
@@ -526,6 +680,8 @@ public class RuneGlassPlugin extends Plugin
 		flushDropEvidence();
 		if (dropClient != null) dropClient.pause();
 		discardQuestCapture();
+		discardBankCapture();
+		discardDiaryCapture();
 		session.start();
 		baselineGate.arm();
 		birdHouseReducer.reset();
@@ -534,6 +690,9 @@ public class RuneGlassPlugin extends Plugin
 		syncSessionId = UUID.randomUUID();
 		latestSnapshot = null;
 		activeCredentials = null;
+		transportEpoch++;
+		clearPause();
+		discardAccountMode();
 		if (snapshotClient != null)
 		{
 			snapshotClient.cancel();
@@ -575,7 +734,7 @@ public class RuneGlassPlugin extends Plugin
 	{
 		ConnectionStateStore store = connectionStateStore;
 		PairingClient.Credentials credentials = activeCredentials;
-		if (store == null || credentials == null)
+		if (store == null || credentials == null || pausedCredentials != null)
 		{
 			return;
 		}
@@ -673,7 +832,7 @@ public class RuneGlassPlugin extends Plugin
 		}
 	}
 
-	private void connectQuestTransport(PairingClient.Credentials credentials, SyncContext context)
+	private void connectQuestTransport(long epoch, PairingClient.Credentials credentials, SyncContext context)
 	{
 		if (!config.syncEnabled() || questClient == null
 			|| activeCredentials == null || !activeCredentials.sameConnection(credentials)) return;
@@ -682,19 +841,74 @@ public class RuneGlassPlugin extends Plugin
 		{
 			@Override public void onAccepted(Instant serverTime)
 			{
-				if (panel != null) panel.showSynced(serverTime);
+				showTransportStatus(epoch, credentials, currentPanel -> currentPanel.showSynced(serverTime));
 			}
 			@Override public void onRetryScheduled() { LOG.debug("Quest sync retry scheduled"); }
 			@Override public void onFailure(SemanticSnapshotClient.Failure failure)
 			{
 				clientThread.invokeLater(() ->
 				{
-					if (activeCredentials == null || !activeCredentials.sameConnection(credentials)) return;
-					if (failure == SemanticSnapshotClient.Failure.INVALID_CONNECTION)
-						handleSnapshotFailure(credentials, SnapshotClient.Failure.INVALID_CONNECTION);
-					else if (failure == SemanticSnapshotClient.Failure.BINDING_MISMATCH)
-						handleSnapshotFailure(credentials, SnapshotClient.Failure.BINDING_MISMATCH);
-					else { discardQuestCapture(); if (panel != null) panel.showQuestPaused(); }
+					if (handleSharedSemanticFailure(epoch, credentials, failure, "quests")) return;
+					discardQuestCapture();
+					if (panel != null) panel.showQuestPaused();
+				});
+			}
+		});
+	}
+
+	private void discardDiaryCapture()
+	{
+		diaryReducer.reset();
+		if (diaryClient != null) diaryClient.discard();
+	}
+
+	private void captureDiaries(boolean manual)
+	{
+		SemanticSnapshotClient<DiarySnapshot> currentClient = diaryClient;
+		if (currentClient == null || !currentClient.isConnected() || !config.syncEnabled()
+			|| !session.isActive() || baselineGate.isWaiting() || activeCredentials == null
+			|| client.getGameState() != GameState.LOGGED_IN || client.getLocalPlayer() == null
+			|| (!manual && !diaryReducer.shouldCapture())) return;
+		List<Map<String, Object>> tiers = DiarySnapshotReader.readTiers(client);
+		if (tiers.isEmpty()) { diaryReducer.markDirty(); return; }
+		try
+		{
+			Instant observedAt = Instant.now();
+			if (manual)
+			{
+				currentClient.publish(diaryReducer.observeManual(observedAt, tiers, DiarySnapshotReader.readFacts(client)));
+			}
+			else
+			{
+				diaryReducer.observe(observedAt, tiers, DiarySnapshotReader.readFacts(client)).ifPresent(currentClient::publish);
+			}
+		}
+		catch (IllegalArgumentException exception)
+		{
+			diaryReducer.markDirty();
+		}
+	}
+
+	private void connectDiaryTransport(long epoch, PairingClient.Credentials credentials, SyncContext context)
+	{
+		if (!config.syncEnabled() || diaryClient == null
+			|| activeCredentials == null || !activeCredentials.sameConnection(credentials)
+			|| !"standard".equals(context.getProfileType())) return;
+		diaryReducer.reset();
+		diaryClient.connect(credentials, context, new SemanticSnapshotClient.Listener()
+		{
+			@Override public void onAccepted(Instant serverTime)
+			{
+				showTransportStatus(epoch, credentials, currentPanel -> currentPanel.showSynced(serverTime));
+			}
+			@Override public void onRetryScheduled() { LOG.debug("Diary sync retry scheduled"); }
+			@Override public void onFailure(SemanticSnapshotClient.Failure failure)
+			{
+				clientThread.invokeLater(() ->
+				{
+					if (handleSharedSemanticFailure(epoch, credentials, failure, "diaries")) return;
+					discardDiaryCapture();
+					if (panel != null) panel.showDiaryPaused();
 				});
 			}
 		});
@@ -737,6 +951,7 @@ public class RuneGlassPlugin extends Plugin
 	}
 
 	private void connectBirdHouseTransport(
+		long epoch,
 		PairingClient.Credentials credentials,
 		SyncContext context)
 	{
@@ -752,11 +967,7 @@ public class RuneGlassPlugin extends Plugin
 			@Override
 			public void onAccepted(Instant serverTime)
 			{
-				RuneGlassPanel currentPanel = panel;
-				if (currentPanel != null)
-				{
-					currentPanel.showSynced(serverTime);
-				}
+				showTransportStatus(epoch, credentials, currentPanel -> currentPanel.showSynced(serverTime));
 			}
 
 			@Override
@@ -768,27 +979,18 @@ public class RuneGlassPlugin extends Plugin
 			@Override
 			public void onFailure(SemanticSnapshotClient.Failure failure)
 			{
-				clientThread.invokeLater(() -> handleBirdHouseFailure(credentials, failure));
+				clientThread.invokeLater(() -> handleBirdHouseFailure(epoch, credentials, failure));
 			}
 		});
 	}
 
 	private void handleBirdHouseFailure(
+		long epoch,
 		PairingClient.Credentials credentials,
 		SemanticSnapshotClient.Failure failure)
 	{
-		if (activeCredentials == null || !activeCredentials.sameConnection(credentials))
+		if (handleSharedSemanticFailure(epoch, credentials, failure, "bird_houses"))
 		{
-			return;
-		}
-		if (failure == SemanticSnapshotClient.Failure.INVALID_CONNECTION)
-		{
-			handleSnapshotFailure(credentials, SnapshotClient.Failure.INVALID_CONNECTION);
-			return;
-		}
-		if (failure == SemanticSnapshotClient.Failure.BINDING_MISMATCH)
-		{
-			handleSnapshotFailure(credentials, SnapshotClient.Failure.BINDING_MISMATCH);
 			return;
 		}
 		if (birdHouseClient != null)
@@ -798,18 +1000,12 @@ public class RuneGlassPlugin extends Plugin
 		RuneGlassPanel currentPanel = panel;
 		if (currentPanel != null)
 		{
-			if (failure == SemanticSnapshotClient.Failure.UNSUPPORTED_PROFILE)
-			{
-				currentPanel.showSnapshotFailure(SnapshotClient.Failure.UNSUPPORTED_PROFILE);
-			}
-			else
-			{
-				currentPanel.showBirdHousePaused();
-			}
+			currentPanel.showBirdHousePaused();
 		}
 	}
 
 	private void connectFarmingPatchTransport(
+		long epoch,
 		PairingClient.Credentials credentials,
 		SyncContext context)
 	{
@@ -825,11 +1021,7 @@ public class RuneGlassPlugin extends Plugin
 			@Override
 			public void onAccepted(Instant serverTime)
 			{
-				RuneGlassPanel currentPanel = panel;
-				if (currentPanel != null)
-				{
-					currentPanel.showSynced(serverTime);
-				}
+				showTransportStatus(epoch, credentials, currentPanel -> currentPanel.showSynced(serverTime));
 			}
 
 			@Override
@@ -841,27 +1033,18 @@ public class RuneGlassPlugin extends Plugin
 			@Override
 			public void onFailure(SemanticSnapshotClient.Failure failure)
 			{
-				clientThread.invokeLater(() -> handleFarmingPatchFailure(credentials, failure));
+				clientThread.invokeLater(() -> handleFarmingPatchFailure(epoch, credentials, failure));
 			}
 		});
 	}
 
 	private void handleFarmingPatchFailure(
+		long epoch,
 		PairingClient.Credentials credentials,
 		SemanticSnapshotClient.Failure failure)
 	{
-		if (activeCredentials == null || !activeCredentials.sameConnection(credentials))
+		if (handleSharedSemanticFailure(epoch, credentials, failure, "farming_patches"))
 		{
-			return;
-		}
-		if (failure == SemanticSnapshotClient.Failure.INVALID_CONNECTION)
-		{
-			handleSnapshotFailure(credentials, SnapshotClient.Failure.INVALID_CONNECTION);
-			return;
-		}
-		if (failure == SemanticSnapshotClient.Failure.BINDING_MISMATCH)
-		{
-			handleSnapshotFailure(credentials, SnapshotClient.Failure.BINDING_MISMATCH);
 			return;
 		}
 		if (farmingPatchClient != null)
@@ -871,15 +1054,67 @@ public class RuneGlassPlugin extends Plugin
 		RuneGlassPanel currentPanel = panel;
 		if (currentPanel != null)
 		{
-			if (failure == SemanticSnapshotClient.Failure.UNSUPPORTED_PROFILE)
-			{
-				currentPanel.showSnapshotFailure(SnapshotClient.Failure.UNSUPPORTED_PROFILE);
-			}
-			else
-			{
-				currentPanel.showFarmingPatchPaused();
-			}
+			currentPanel.showFarmingPatchPaused();
 		}
+	}
+
+	boolean handleSharedSemanticFailure(
+		long epoch,
+		PairingClient.Credentials credentials,
+		SemanticSnapshotClient.Failure failure,
+		String stream)
+	{
+		if (failure == SemanticSnapshotClient.Failure.INVALID_CONNECTION)
+		{
+			handleSnapshotFailure(credentials, SnapshotClient.Failure.INVALID_CONNECTION);
+			return true;
+		}
+		if (epoch != transportEpoch
+			|| activeCredentials == null
+			|| !activeCredentials.sameConnection(credentials))
+		{
+			return true;
+		}
+		LOG.debug("RuneGlass {} stream stopped: {}", stream, failure);
+		if (failure == SemanticSnapshotClient.Failure.BINDING_MISMATCH)
+		{
+			handleSnapshotFailure(credentials, SnapshotClient.Failure.BINDING_MISMATCH);
+			return true;
+		}
+		if (failure == SemanticSnapshotClient.Failure.UNSUPPORTED_PROFILE)
+		{
+			handleSnapshotFailure(credentials, SnapshotClient.Failure.UNSUPPORTED_PROFILE);
+			return true;
+		}
+		return false;
+	}
+
+	private void showTransportStatus(
+		long epoch,
+		PairingClient.Credentials credentials,
+		java.util.function.Consumer<RuneGlassPanel> update)
+	{
+		ClientThread currentThread = clientThread;
+		if (currentThread == null)
+		{
+			return;
+		}
+		currentThread.invokeLater(() ->
+		{
+			RuneGlassPanel currentPanel = panel;
+			if (currentPanel != null && isCurrentTransport(epoch, credentials))
+			{
+				update.accept(currentPanel);
+			}
+		});
+	}
+
+	boolean isCurrentTransport(long epoch, PairingClient.Credentials credentials)
+	{
+		return epoch == transportEpoch
+			&& pausedCredentials == null
+			&& activeCredentials != null
+			&& activeCredentials.sameConnection(credentials);
 	}
 
 	private void captureAppearanceWhenStable()
@@ -1009,6 +1244,7 @@ public class RuneGlassPlugin extends Plugin
 	}
 
 	private void connectAppearanceTransport(
+		long epoch,
 		PairingClient.Credentials credentials,
 		SyncContext context)
 	{
@@ -1024,11 +1260,7 @@ public class RuneGlassPlugin extends Plugin
 			@Override
 			public void onAccepted(Instant serverTime)
 			{
-				RuneGlassPanel currentPanel = panel;
-				if (currentPanel != null)
-				{
-					currentPanel.showSynced(serverTime);
-				}
+				showTransportStatus(epoch, credentials, currentPanel -> currentPanel.showSynced(serverTime));
 			}
 
 			@Override
@@ -1040,27 +1272,18 @@ public class RuneGlassPlugin extends Plugin
 			@Override
 			public void onFailure(SemanticSnapshotClient.Failure failure)
 			{
-				clientThread.invokeLater(() -> handleAppearanceFailure(credentials, failure));
+				clientThread.invokeLater(() -> handleAppearanceFailure(epoch, credentials, failure));
 			}
 		});
 	}
 
 	private void handleAppearanceFailure(
+		long epoch,
 		PairingClient.Credentials credentials,
 		SemanticSnapshotClient.Failure failure)
 	{
-		if (activeCredentials == null || !activeCredentials.sameConnection(credentials))
+		if (handleSharedSemanticFailure(epoch, credentials, failure, "appearance"))
 		{
-			return;
-		}
-		if (failure == SemanticSnapshotClient.Failure.INVALID_CONNECTION)
-		{
-			handleSnapshotFailure(credentials, SnapshotClient.Failure.INVALID_CONNECTION);
-			return;
-		}
-		if (failure == SemanticSnapshotClient.Failure.BINDING_MISMATCH)
-		{
-			handleSnapshotFailure(credentials, SnapshotClient.Failure.BINDING_MISMATCH);
 			return;
 		}
 		if (appearanceClient != null)
@@ -1068,7 +1291,85 @@ public class RuneGlassPlugin extends Plugin
 			appearanceClient.discard();
 		}
 		appearanceDirty = true;
-		LOG.debug("Character appearance sync paused: {}", failure);
+	}
+
+	private void connectAccountModeTransport(
+		PairingClient.Credentials credentials,
+		SyncContext context)
+	{
+		AccountModeClient currentClient = accountModeClient;
+		discardAccountMode();
+		if (currentClient == null
+			|| !config.syncEnabled()
+			|| activeCredentials == null
+			|| !activeCredentials.sameConnection(credentials))
+		{
+			return;
+		}
+		accountModeContext = context;
+		currentClient.connect(credentials, context, new AccountModeClient.Listener()
+		{
+			@Override
+			public void onAccepted(AccountModeObservation observation, Instant serverTime)
+			{
+				LOG.debug("Account mode observation settled: {}", observation.getTrigger());
+			}
+
+			@Override
+			public void onDropped(AccountModeObservation observation, AccountModeClient.Drop reason)
+			{
+				LOG.debug("Account mode observation dropped: {}", reason);
+			}
+
+			@Override
+			public void onStopped(AccountModeClient.Stop reason)
+			{
+				LOG.debug("Account mode reporting stopped for this connection: {}", reason);
+			}
+
+			@Override
+			public void onInvalidConnection()
+			{
+				clientThread.invokeLater(() ->
+					handleSnapshotFailure(credentials, SnapshotClient.Failure.INVALID_CONNECTION));
+			}
+		});
+	}
+
+	private void captureAccountMode()
+	{
+		AccountModeClient currentClient = accountModeClient;
+		SyncContext context = accountModeContext;
+		if (currentClient == null
+			|| context == null
+			|| !config.syncEnabled()
+			|| !session.isActive()
+			|| baselineGate.isWaiting()
+			|| activeCredentials == null
+			|| pausedCredentials != null
+			|| client.getGameState() != GameState.LOGGED_IN
+			|| needsProfileRestart(configManager.getRSProfileKey())
+			|| !currentClient.isConnected())
+		{
+			return;
+		}
+		Player localPlayer = client.getLocalPlayer();
+		if (localPlayer == null || !DisplayNames.equivalent(localPlayer.getName(), context.getDisplayName()))
+		{
+			return;
+		}
+		AccountMode mode = AccountMode.fromVarbit(client.getVarbitValue(VarbitID.IRONMAN));
+		accountModeTracker.observe(mode, Instant.now()).ifPresent(currentClient::publish);
+	}
+
+	private void discardAccountMode()
+	{
+		accountModeTracker.reset();
+		accountModeContext = null;
+		if (accountModeClient != null)
+		{
+			accountModeClient.discard();
+		}
 	}
 
 	private void resetAppearanceCapture()
@@ -1086,6 +1387,8 @@ public class RuneGlassPlugin extends Plugin
 		flushDropEvidence();
 		if (dropClient != null) dropClient.pause();
 		discardQuestCapture();
+		discardBankCapture();
+		discardDiaryCapture();
 		Optional<SkillsSnapshot> finalSnapshot = session.stop(Instant.now(), reason);
 		if (finalSnapshot.isPresent())
 		{
@@ -1110,6 +1413,7 @@ public class RuneGlassPlugin extends Plugin
 		{
 			appearanceClient.discard();
 		}
+		discardAccountMode();
 		resetAppearanceCapture();
 		syncSessionId = null;
 		latestSnapshot = null;
@@ -1147,6 +1451,11 @@ public class RuneGlassPlugin extends Plugin
 
 	private void requestManualSync()
 	{
+		if (pausedCredentials != null)
+		{
+			retryPausedSync();
+			return;
+		}
 		if (!config.syncEnabled()
 			|| !session.isActive()
 			|| baselineGate.isWaiting()
@@ -1162,11 +1471,47 @@ public class RuneGlassPlugin extends Plugin
 
 		captureCurrentClientState();
 		captureQuests(true);
+		captureDiaries(true);
 		captureBirdHouses();
 		captureFarmingPatch();
 		appearanceDirty = true;
 		captureAppearanceWhenStable();
+		accountModeTracker.requestManual();
+		captureAccountMode();
 		session.manualSync(Instant.now()).ifPresent(this::publishManualLocally);
+	}
+
+	private void retryPausedSync()
+	{
+		PairingClient.Credentials credentials = pausedCredentials;
+		ConnectionStateStore store = connectionStateStore;
+		if (credentials == null)
+		{
+			return;
+		}
+		if (!config.syncEnabled()
+			|| !session.isActive()
+			|| baselineGate.isWaiting()
+			|| client.getGameState() != GameState.LOGGED_IN
+			|| store == null
+			|| needsProfileRestart(configManager.getRSProfileKey()))
+		{
+			refreshPairingPanel();
+			return;
+		}
+		Optional<ConnectionStateStore.State> restored = store.load();
+		clearPause();
+		if (!restored.isPresent() || !credentials.sameConnection(restored.get().getCredentials()))
+		{
+			activeCredentials = null;
+			refreshPairingPanel();
+			return;
+		}
+		LOG.debug("RuneGlass paused sync retry requested");
+		activeCredentials = credentials;
+		captureCurrentClientState();
+		session.manualSync(Instant.now()).ifPresent(snapshot -> latestSnapshot = snapshot);
+		connectSnapshot(credentials, restored.get().getNextSequence());
 	}
 
 	private void startPairing()
@@ -1177,7 +1522,8 @@ public class RuneGlassPlugin extends Plugin
 			|| currentPanel == null
 			|| !config.syncEnabled()
 			|| client.getGameState() != GameState.LOGGED_IN
-			|| !storageSettled)
+			|| !storageSettled
+			|| pausedCredentials != null)
 		{
 			refreshPairingPanel();
 			return;
@@ -1237,9 +1583,15 @@ public class RuneGlassPlugin extends Plugin
 
 	private void stopPairing()
 	{
+		PairingClient.Credentials current = activeCredentials != null ? activeCredentials : pausedCredentials;
+		transportEpoch++;
 		clearDropEvidence();
-		if (dropClient != null && activeCredentials != null) dropClient.discardConnection(activeCredentials.getConnectionId());
+		if (dropClient != null && current != null) dropClient.discardConnection(current.getConnectionId());
 		discardQuestCapture();
+		discardBankCapture();
+		discardDiaryCapture();
+		discardAccountMode();
+		discardPausedConnection();
 		if (pairingClient != null)
 		{
 			pairingClient.cancel();
@@ -1294,15 +1646,19 @@ public class RuneGlassPlugin extends Plugin
 		catch (RuntimeException exception)
 		{
 			currentSnapshotClient.cancel();
-			handleSnapshotFailure(credentials, SnapshotClient.Failure.REJECTED_BATCH);
+			pauseSync(credentials, SyncPause.CHARACTER_UNAVAILABLE);
 			return;
 		}
 
+		final long epoch = ++transportEpoch;
 		Filepath queueDirectory = directory.joinSegment(credentials.getConnectionId());
-		connectBirdHouseTransport(credentials, context);
-		connectQuestTransport(credentials, context);
-		connectFarmingPatchTransport(credentials, context);
-		connectAppearanceTransport(credentials, context);
+		connectBirdHouseTransport(epoch, credentials, context);
+		connectQuestTransport(epoch, credentials, context);
+		connectBankTransport(epoch, credentials, context);
+		connectDiaryTransport(epoch, credentials, context);
+		connectFarmingPatchTransport(epoch, credentials, context);
+		connectAppearanceTransport(epoch, credentials, context);
+		connectAccountModeTransport(credentials, context);
 		if (dropClient != null
 			&& RuneScapeProfileType.getCurrent(client) == RuneScapeProfileType.STANDARD)
 		{
@@ -1334,37 +1690,25 @@ public class RuneGlassPlugin extends Plugin
 						@Override
 						public void onUploading(int recordCount)
 						{
-							RuneGlassPanel activePanel = panel;
-							if (activePanel != null)
-							{
-								activePanel.showUploading(recordCount);
-							}
+							showTransportStatus(epoch, credentials, activePanel -> activePanel.showUploading(recordCount));
 						}
 
 						@Override
 						public void onAccepted(Instant serverTime)
 						{
-							RuneGlassPanel activePanel = panel;
-							if (activePanel != null)
-							{
-								activePanel.showSynced(serverTime);
-							}
+							showTransportStatus(epoch, credentials, activePanel -> activePanel.showSynced(serverTime));
 						}
 
 						@Override
 						public void onRetryScheduled()
 						{
-							RuneGlassPanel activePanel = panel;
-							if (activePanel != null)
-							{
-								activePanel.showRetrying();
-							}
+							showTransportStatus(epoch, credentials, RuneGlassPanel::showRetrying);
 						}
 
 						@Override
 						public void onFailure(SnapshotClient.Failure failure)
 						{
-							clientThread.invokeLater(() -> handleSnapshotFailure(credentials, failure));
+							clientThread.invokeLater(() -> handleTransportFailure(epoch, credentials, failure));
 						}
 
 						@Override
@@ -1377,26 +1721,17 @@ public class RuneGlassPlugin extends Plugin
 						@Override
 						public void onSessionDrained()
 						{
-							clientThread.invokeLater(RuneGlassPlugin.this::reconnectAfterSessionDrain);
+							clientThread.invokeLater(() -> reconnectAfterSessionDrain(epoch));
 						}
 					}
 				);
 				if (!connected)
 				{
 					clientThread.invokeLater(() ->
-						handleSnapshotFailure(credentials, SnapshotClient.Failure.PROTOCOL_ERROR));
+						handleTransportFailure(epoch, credentials, SnapshotClient.Failure.PROTOCOL_ERROR));
 					return;
 				}
-				clientThread.invokeLater(() ->
-				{
-					RuneGlassPanel activePanel = panel;
-					if (activePanel != null
-						&& activeCredentials != null
-						&& activeCredentials.sameConnection(credentials))
-					{
-						activePanel.showConnected();
-					}
-				});
+				showTransportStatus(epoch, credentials, RuneGlassPanel::showConnected);
 
 				SkillsSnapshot snapshot = latestSnapshot;
 				if (snapshot != null)
@@ -1411,8 +1746,13 @@ public class RuneGlassPlugin extends Plugin
 		}
 	}
 
-	private void reconnectAfterSessionDrain()
+	private void reconnectAfterSessionDrain(long epoch)
 	{
+		if (epoch != transportEpoch || pausedCredentials != null)
+		{
+			refreshPairingPanel();
+			return;
+		}
 		if (config.syncEnabled()
 			&& session.isActive()
 			&& client.getGameState() == GameState.LOGGED_IN
@@ -1439,14 +1779,35 @@ public class RuneGlassPlugin extends Plugin
 		}
 	}
 
+	private void handleTransportFailure(
+		long epoch,
+		PairingClient.Credentials expectedCredentials,
+		SnapshotClient.Failure failure)
+	{
+		if (failure != SnapshotClient.Failure.INVALID_CONNECTION && epoch != transportEpoch)
+		{
+			return;
+		}
+		handleSnapshotFailure(expectedCredentials, failure);
+	}
+
 	private void handleSnapshotFailure(
 		PairingClient.Credentials expectedCredentials,
 		SnapshotClient.Failure failure)
 	{
-		if (activeCredentials == null || !activeCredentials.sameConnection(expectedCredentials))
+		boolean active = activeCredentials != null && activeCredentials.sameConnection(expectedCredentials);
+		boolean paused = pausedCredentials != null && pausedCredentials.sameConnection(expectedCredentials);
+		if (!active && !(paused && failure == SnapshotClient.Failure.INVALID_CONNECTION))
 		{
 			return;
 		}
+		if (active && SnapshotClient.isRecoverable(failure))
+		{
+			pauseSync(expectedCredentials, SyncPause.from(failure));
+			return;
+		}
+		LOG.debug("RuneGlass sync stopped: {}", failure);
+		transportEpoch++;
 		if (dropClient != null)
 		{
 			clearDropEvidence();
@@ -1454,6 +1815,10 @@ public class RuneGlassPlugin extends Plugin
 			else dropClient.pause();
 		}
 		discardQuestCapture();
+		discardBankCapture();
+		discardDiaryCapture();
+		discardAccountMode();
+		discardPausedConnection();
 		if (pairingClient != null)
 		{
 			pairingClient.cancel();
@@ -1482,6 +1847,96 @@ public class RuneGlassPlugin extends Plugin
 		if (currentPanel != null)
 		{
 			currentPanel.showSnapshotFailure(failure);
+		}
+	}
+
+	private void pauseSync(PairingClient.Credentials credentials, SyncPause reason)
+	{
+		LOG.debug("RuneGlass sync paused: {}", reason);
+		transportEpoch++;
+		if (dropClient != null)
+		{
+			clearDropEvidence();
+			dropClient.pause();
+		}
+		discardQuestCapture();
+		discardBankCapture();
+		discardDiaryCapture();
+		discardAccountMode();
+		if (pairingClient != null)
+		{
+			pairingClient.cancel();
+		}
+		if (snapshotClient != null)
+		{
+			snapshotClient.cancel();
+		}
+		if (birdHouseClient != null)
+		{
+			birdHouseClient.discard();
+		}
+		if (farmingPatchClient != null)
+		{
+			farmingPatchClient.discard();
+		}
+		if (appearanceClient != null)
+		{
+			appearanceClient.discard();
+		}
+		birdHouseReducer.reset();
+		farmingPatchReducer.reset();
+		resetAppearanceCapture();
+		activeCredentials = null;
+		pausedCredentials = credentials;
+		pauseReason = reason;
+		RuneGlassPanel currentPanel = panel;
+		if (currentPanel == null)
+		{
+			return;
+		}
+		if (client.getGameState() == GameState.LOGGED_IN)
+		{
+			currentPanel.showSyncPaused(reason);
+		}
+		else
+		{
+			currentPanel.showLoggedOut();
+		}
+	}
+
+	private void clearPause()
+	{
+		pausedCredentials = null;
+		pauseReason = null;
+	}
+
+	private void discardPausedConnection()
+	{
+		PairingClient.Credentials paused = pausedCredentials;
+		clearPause();
+		Filepath directory = storageDirectory;
+		if (paused == null || directory == null)
+		{
+			return;
+		}
+		Filepath queueDirectory = directory.joinSegment(paused.getConnectionId());
+		try
+		{
+			executor.execute(() ->
+			{
+				try
+				{
+					new DurableSnapshotQueue(queueDirectory, gson, java.time.Clock.systemUTC()).clear();
+				}
+				catch (java.io.IOException | RuntimeException exception)
+				{
+					LOG.debug("RuneGlass could not discard a paused skills queue");
+				}
+			});
+		}
+		catch (RuntimeException exception)
+		{
+			LOG.debug("RuneGlass could not schedule paused skills queue removal");
 		}
 	}
 
@@ -1532,6 +1987,10 @@ public class RuneGlassPlugin extends Plugin
 		else if (client.getGameState() != GameState.LOGGED_IN)
 		{
 			currentPanel.showLoggedOut();
+		}
+		else if (pausedCredentials != null && pauseReason != null)
+		{
+			currentPanel.showSyncPaused(pauseReason);
 		}
 		else if (activeCredentials != null)
 		{

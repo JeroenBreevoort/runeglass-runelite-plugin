@@ -3,6 +3,7 @@ package com.runeglass.runelite;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -60,6 +61,7 @@ final class SemanticSnapshotClient<T>
 	private final LongSupplier retryJitterMillis;
 	private final String path;
 	private final PayloadFactory<T> payloadFactory;
+	private final int maxPayloadBytes;
 
 	private long generation;
 	private PairingClient.Credentials credentials;
@@ -79,6 +81,17 @@ final class SemanticSnapshotClient<T>
 		String path,
 		PayloadFactory<T> payloadFactory)
 	{
+		return create(httpClient, gson, executor, path, payloadFactory, 1_024 * 1_024);
+	}
+
+	static <T> SemanticSnapshotClient<T> create(
+		OkHttpClient httpClient,
+		Gson gson,
+		ScheduledExecutorService executor,
+		String path,
+		PayloadFactory<T> payloadFactory,
+		int maxPayloadBytes)
+	{
 		return new SemanticSnapshotClient<>(
 			httpClient,
 			gson,
@@ -88,7 +101,8 @@ final class SemanticSnapshotClient<T>
 			5,
 			() -> java.util.concurrent.ThreadLocalRandom.current().nextLong(1_001),
 			path,
-			payloadFactory);
+			payloadFactory,
+			maxPayloadBytes);
 	}
 
 	SemanticSnapshotClient(
@@ -101,6 +115,15 @@ final class SemanticSnapshotClient<T>
 		LongSupplier retryJitterMillis,
 		String path,
 		PayloadFactory<T> payloadFactory)
+	{
+		this(httpClient, gson, executor, baseUrl, clock, baseRetrySeconds, retryJitterMillis,
+			path, payloadFactory, 1_024 * 1_024);
+	}
+
+	SemanticSnapshotClient(
+		OkHttpClient httpClient, Gson gson, ScheduledExecutorService executor, HttpUrl baseUrl,
+		Clock clock, int baseRetrySeconds, LongSupplier retryJitterMillis, String path,
+		PayloadFactory<T> payloadFactory, int maxPayloadBytes)
 	{
 		this.httpClient = Objects.requireNonNull(httpClient, "httpClient");
 		this.gson = Objects.requireNonNull(gson, "gson");
@@ -119,6 +142,8 @@ final class SemanticSnapshotClient<T>
 		this.retryJitterMillis = Objects.requireNonNull(retryJitterMillis, "retryJitterMillis");
 		this.path = path;
 		this.payloadFactory = Objects.requireNonNull(payloadFactory, "payloadFactory");
+		if (maxPayloadBytes <= 0) throw new IllegalArgumentException("Invalid payload limit");
+		this.maxPayloadBytes = maxPayloadBytes;
 	}
 
 	void connect(
@@ -199,6 +224,11 @@ final class SemanticSnapshotClient<T>
 					context,
 					credentials.getConnectionId(),
 					snapshot)));
+				if (inFlight.body.getBytes(StandardCharsets.UTF_8).length > maxPayloadBytes)
+				{
+					failLocked(Failure.REJECTED_SNAPSHOT);
+					return;
+				}
 			}
 			if (inFlight == null)
 			{

@@ -13,11 +13,14 @@ import static org.junit.Assert.*;
 public class QuestSnapshotReducerTest
 {
 	@Test
-	public void explicitCatalogMatchesPinnedRuneLiteApiIncludingNewQuests()
+	public void explicitCatalogMatchesPinnedRuneLiteApiExceptReviewedRetiredIds()
 	{
 		Set<Integer> ids = Arrays.stream(Quest.values()).map(Quest::getId).collect(Collectors.toSet());
 		assertEquals(213, QuestCatalog.ids().length);
-		for (int id : QuestCatalog.ids()) assertTrue("Missing Quest ID " + id, ids.contains(id));
+		Set<Integer> missing = Arrays.stream(QuestCatalog.ids()).boxed()
+			.filter(id -> !ids.contains(id)).collect(Collectors.toSet());
+		assertEquals(Set.of(21), missing);
+		assertEquals(17229, Quest.DADDYS_HOME.getId());
 		assertTrue(ids.contains(16971));
 		assertTrue(ids.contains(16972));
 	}
