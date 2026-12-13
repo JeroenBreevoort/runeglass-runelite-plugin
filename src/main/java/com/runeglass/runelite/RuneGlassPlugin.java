@@ -63,7 +63,7 @@ import org.slf4j.LoggerFactory;
 
 @PluginDescriptor(
 	name = "RuneGlass",
-	description = "Synchronizes your current character's skills, XP, bank, timers, quests, diaries and drops with RuneGlass",
+	description = "Synchronizes your current character's skills, XP, bank, timers, quests, diaries, Slayer and drops with RuneGlass",
 	tags = {"mobile", "progress", "skills", "xp", "timers", "sync"},
 	internalName = "runeglass",
 	legacyDataDirectory = "runeglass"
@@ -124,6 +124,7 @@ public class RuneGlassPlugin extends Plugin
 	private final QuestSnapshotReducer questReducer = new QuestSnapshotReducer();
 	private final BankCapture bankCapture = new BankCapture();
 	private final DiarySnapshotReducer diaryReducer = new DiarySnapshotReducer();
+	private volatile SlayerCapture slayerCapture = new SlayerCapture();
 	private final FarmingPatchSnapshotReducer farmingPatchReducer = new FarmingPatchSnapshotReducer();
 	private PairingClient pairingClient;
 	private SnapshotClient snapshotClient;
@@ -131,6 +132,7 @@ public class RuneGlassPlugin extends Plugin
 	private SemanticSnapshotClient<QuestSnapshot> questClient;
 	private SemanticSnapshotClient<BankSnapshot> bankClient;
 	private SemanticSnapshotClient<DiarySnapshot> diaryClient;
+	private SemanticSnapshotClient<SlayerSnapshot> slayerClient;
 	private SemanticSnapshotClient<FarmingPatchSnapshot> farmingPatchClient;
 	private SemanticSnapshotClient<AppearanceSnapshot> appearanceClient;
 	private AccountModeClient accountModeClient;
@@ -175,6 +177,8 @@ public class RuneGlassPlugin extends Plugin
 			BankSnapshot::payload, 512 * 1_024);
 		diaryClient = SemanticSnapshotClient.create(httpClient, gson, executor, "runelite/v1/diaries",
 			(context, connectionId, snapshot) -> snapshot.toPayload(context, connectionId));
+		slayerClient = SemanticSnapshotClient.create(httpClient, gson, executor, SlayerSnapshot.PATH,
+			SlayerSnapshot::payload, 16 * 1_024);
 		birdHouseClient = SemanticSnapshotClient.create(
 			httpClient,
 			gson,
@@ -368,6 +372,7 @@ public class RuneGlassPlugin extends Plugin
 		questClient = null;
 		bankClient = null;
 		diaryClient = null;
+		slayerClient = null;
 		farmingPatchClient = null;
 		appearanceClient = null;
 		accountModeClient = null;
@@ -451,6 +456,7 @@ public class RuneGlassPlugin extends Plugin
 		captureQuests(false);
 		publishBankObservation();
 		captureDiaries(false);
+		captureSlayer(false);
 		captureBirdHouses();
 		captureFarmingPatch();
 		captureAppearanceWhenStable();
@@ -481,6 +487,10 @@ public class RuneGlassPlugin extends Plugin
 		{
 			questReducer.markDirty();
 			diaryReducer.onVariableChanged(event.getVarpId());
+			if (slayerClient != null && slayerClient.isConnected())
+			{
+				slayerCapture.onVariableChanged(event.getVarpId(), event.getVarbitId());
+			}
 		}
 	}
 
@@ -505,12 +515,14 @@ public class RuneGlassPlugin extends Plugin
 	public void onWidgetLoaded(WidgetLoaded event)
 	{
 		if (event.getGroupId() == InterfaceID.BANKMAIN) bankCapture.opened();
+		onSlayerRewardsChanged(event.getGroupId());
 	}
 
 	@Subscribe
 	public void onWidgetClosed(WidgetClosed event)
 	{
 		if (event.getGroupId() == InterfaceID.BANKMAIN) bankCapture.closed();
+		onSlayerRewardsChanged(event.getGroupId());
 	}
 
 	private boolean canCaptureBank()
@@ -592,6 +604,7 @@ public class RuneGlassPlugin extends Plugin
 		{
 			if (bankClient != null) bankClient.discard();
 			if (diaryClient != null) diaryClient.discard();
+			discardSlayerCapture();
 			stopDropChat();
 			if (dropClient != null)
 			{
@@ -630,6 +643,7 @@ public class RuneGlassPlugin extends Plugin
 			discardQuestCapture();
 			discardBankCapture();
 			discardDiaryCapture();
+			discardSlayerCapture();
 			baselineGate.cancel();
 			pairingClient.cancel();
 			snapshotClient.discard();
@@ -682,6 +696,7 @@ public class RuneGlassPlugin extends Plugin
 		discardQuestCapture();
 		discardBankCapture();
 		discardDiaryCapture();
+		discardSlayerCapture();
 		session.start();
 		baselineGate.arm();
 		birdHouseReducer.reset();
@@ -909,6 +924,62 @@ public class RuneGlassPlugin extends Plugin
 					if (handleSharedSemanticFailure(epoch, credentials, failure, "diaries")) return;
 					discardDiaryCapture();
 					if (panel != null) panel.showDiaryPaused();
+				});
+			}
+		});
+	}
+
+	private void discardSlayerCapture()
+	{
+		if (slayerClient != null) slayerClient.discard();
+		slayerCapture = new SlayerCapture();
+	}
+
+	private boolean canCaptureSlayer()
+	{
+		return slayerClient != null && slayerClient.isConnected() && config.syncEnabled()
+			&& SyncConsent.VERSION.equals(configManager.getConfiguration(RuneGlassConfig.GROUP, SyncConsent.VERSION_KEY))
+			&& session.isActive() && !baselineGate.isWaiting() && activeCredentials != null
+			&& client.getGameState() == GameState.LOGGED_IN && client.getLocalPlayer() != null
+			&& !needsProfileRestart(configManager.getRSProfileKey());
+	}
+
+	private void onSlayerRewardsChanged(int group)
+	{
+		if ((group == InterfaceID.SLAYER_REWARDS || group == InterfaceID.SLAYER_REWARDS_TASK_LIST)
+			&& canCaptureSlayer()) slayerCapture.rewardsInterfaceChanged();
+	}
+
+	void captureSlayer(boolean manual)
+	{
+		SlayerCapture capture = slayerCapture;
+		if (!canCaptureSlayer()) return;
+		capture.poll(client, Instant.now(), manual).ifPresent(slayerClient::publish);
+	}
+
+	private void connectSlayerTransport(long epoch, PairingClient.Credentials credentials, SyncContext context)
+	{
+		if (!config.syncEnabled() || slayerClient == null || !"standard".equals(context.getProfileType())
+			|| !SyncConsent.VERSION.equals(configManager.getConfiguration(RuneGlassConfig.GROUP, SyncConsent.VERSION_KEY))
+			|| activeCredentials == null || !activeCredentials.sameConnection(credentials)) return;
+		slayerCapture = new SlayerCapture();
+		slayerClient.connect(credentials, context, new SemanticSnapshotClient.Listener()
+		{
+			@Override public void onAccepted(Instant serverTime)
+			{
+				clientThread.invokeLater(() ->
+				{
+					if (isCurrentTransport(epoch, credentials)) slayerCapture.accepted();
+				});
+			}
+			@Override public void onRetryScheduled() { LOG.debug("Slayer sync retry scheduled"); }
+			@Override public void onFailure(SemanticSnapshotClient.Failure failure)
+			{
+				clientThread.invokeLater(() ->
+				{
+					if (handleSharedSemanticFailure(epoch, credentials, failure, "slayer")) return;
+					discardSlayerCapture();
+					if (panel != null) panel.showSlayerPaused();
 				});
 			}
 		});
@@ -1389,6 +1460,7 @@ public class RuneGlassPlugin extends Plugin
 		discardQuestCapture();
 		discardBankCapture();
 		discardDiaryCapture();
+		discardSlayerCapture();
 		Optional<SkillsSnapshot> finalSnapshot = session.stop(Instant.now(), reason);
 		if (finalSnapshot.isPresent())
 		{
@@ -1472,6 +1544,7 @@ public class RuneGlassPlugin extends Plugin
 		captureCurrentClientState();
 		captureQuests(true);
 		captureDiaries(true);
+		captureSlayer(true);
 		captureBirdHouses();
 		captureFarmingPatch();
 		appearanceDirty = true;
@@ -1590,6 +1663,7 @@ public class RuneGlassPlugin extends Plugin
 		discardQuestCapture();
 		discardBankCapture();
 		discardDiaryCapture();
+		discardSlayerCapture();
 		discardAccountMode();
 		discardPausedConnection();
 		if (pairingClient != null)
@@ -1656,6 +1730,7 @@ public class RuneGlassPlugin extends Plugin
 		connectQuestTransport(epoch, credentials, context);
 		connectBankTransport(epoch, credentials, context);
 		connectDiaryTransport(epoch, credentials, context);
+		connectSlayerTransport(epoch, credentials, context);
 		connectFarmingPatchTransport(epoch, credentials, context);
 		connectAppearanceTransport(epoch, credentials, context);
 		connectAccountModeTransport(credentials, context);
@@ -1817,6 +1892,7 @@ public class RuneGlassPlugin extends Plugin
 		discardQuestCapture();
 		discardBankCapture();
 		discardDiaryCapture();
+		discardSlayerCapture();
 		discardAccountMode();
 		discardPausedConnection();
 		if (pairingClient != null)
@@ -1862,6 +1938,7 @@ public class RuneGlassPlugin extends Plugin
 		discardQuestCapture();
 		discardBankCapture();
 		discardDiaryCapture();
+		discardSlayerCapture();
 		discardAccountMode();
 		if (pairingClient != null)
 		{
@@ -2043,6 +2120,10 @@ public class RuneGlassPlugin extends Plugin
 
 	void onChatMessage(ChatMessage event)
 	{
+		if (canCaptureSlayer() && (event.getType() == ChatMessageType.GAMEMESSAGE || event.getType() == ChatMessageType.SPAM))
+		{
+			slayerCapture.onGameMessage(event.getMessage());
+		}
 		if (!canCaptureDropCounts()) return;
 		if (event.getType() != ChatMessageType.GAMEMESSAGE && event.getType() != ChatMessageType.SPAM
 			&& event.getType() != ChatMessageType.MESBOX) return;
@@ -2069,7 +2150,7 @@ public class RuneGlassPlugin extends Plugin
 
 	private synchronized void updateDropChatSubscription()
 	{
-		if (!canCaptureDropCounts())
+		if (!canCaptureDropCounts() && !canCaptureSlayer())
 		{
 			stopDropChat();
 			return;

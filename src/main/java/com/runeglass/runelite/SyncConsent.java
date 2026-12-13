@@ -5,7 +5,7 @@ import net.runelite.client.config.ConfigManager;
 final class SyncConsent
 {
 	static final String VERSION_KEY = "acceptedSyncConsentVersion";
-	static final String VERSION = "3";
+	static final String VERSION = "5";
 
 	private SyncConsent() {}
 

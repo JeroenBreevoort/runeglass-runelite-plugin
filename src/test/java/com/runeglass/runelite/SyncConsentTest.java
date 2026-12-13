@@ -11,6 +11,8 @@ public class SyncConsentTest
 		assertTrue(SyncConsent.requiresRenewal(true, null));
 		assertTrue(SyncConsent.requiresRenewal(true, "1"));
 		assertTrue(SyncConsent.requiresRenewal(true, "2"));
+		assertTrue(SyncConsent.requiresRenewal(true, "3"));
+		assertTrue(SyncConsent.requiresRenewal(true, "4"));
 		assertTrue(SyncConsent.requiresRenewal(true, "invalid"));
 	}
 

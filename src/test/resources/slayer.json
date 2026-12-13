@@ -1,0 +1,32 @@
+{
+  "protocolVersion": 1,
+  "consentVersion": 4,
+  "snapshotId": "5d5a3515-bc59-440a-919c-51869ff7b34e",
+  "connectionId": "pcn_ccccccccccccccccccccccccccccccccccccccccccc",
+  "sessionId": "0b54873e-c169-4de7-9bd0-abc879f84d2f",
+  "observedAt": "2026-12-13T12:00:00Z",
+  "client": {
+    "pluginVersion": "1.2.0",
+    "runeliteVersion": "1.13.6",
+    "gameRevision": 242
+  },
+  "character": {
+    "displayName": "Fixture",
+    "accountType": "regular",
+    "profileType": "standard"
+  },
+  "slayer": {
+    "task": {
+      "monster": "Abyssal Demons",
+      "master": "Konar",
+      "area": "Catacombs of Kourend",
+      "remaining": 120,
+      "assigned": 150
+    },
+    "streak": 32,
+    "points": 400,
+    "blocked": ["Duradel: Hellhounds"],
+    "extended": ["Abyssal Demons"],
+    "unlocked": ["Red Dragons"]
+  }
+}

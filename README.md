@@ -2,7 +2,7 @@
 
 RuneGlass is an opt-in, read-only RuneLite plugin that syncs the logged-in
 character's skills and XP to the RuneGlass companion app, along with quests,
-achievement diaries, bird house and farming timers, bank contents, drop history,
+achievement diaries, Slayer progress, bird house and farming timers, bank contents, drop history,
 and a private character appearance
 snapshot.
 
@@ -17,7 +17,7 @@ category below; its description gives the details. There are no per-category
 toggles. Turning it off stops all sharing, cancels requests and discards unsent
 data.
 
-This update adds bank contents and achievement diaries, so it asks for consent
+This update adds Slayer progress, so it asks for consent
 again: sync stays off after updating until you review the expanded warning and
 enable it again. The acceptance is saved per RuneLite configuration profile;
 switching profiles cannot silently accept it for you.
@@ -40,6 +40,9 @@ sync, the plugin sends:
   completed, Fairytale II stage and Elemental Workshop access) on
   standard profiles (including Ironman modes), without reward-claim flags or
   historical completion dates; and
+- current Slayer task monster, master, assigned area, assigned and remaining
+  counts, completion, boss and partner task flags, positive Slayer XP bonus,
+  streak, points, blocked tasks, extensions and task unlocks on standard profiles;
 - the semantic state and tier of the four bird house
   spaces observed on Fossil Island, with an estimated ready time only when the
   plugin observed the seeded transition; and
@@ -165,6 +168,35 @@ tracking; character/account removal erases both. Export includes both separately
 Task mappings are derived from Quest Helper under the BSD notices included in
 `src/main/resources/diary-NOTICE.txt`.
 
+## Slayer
+
+RuneGlass reads the game's current assignment after login, without needing
+RuneLite's Slayer or Loot Tracker plugin. The area is the **assigned area**, not
+your location. A partner task shares only a flag, never your partner's identity.
+If the original count is unavailable, the first observed remaining count is the
+best estimate and is flagged as such. If a task's name is still unreadable
+after a retry, **Unknown task** replaces the previous assignment with the known
+counts. Use **Sync now** to retry the lookup sooner.
+
+The displayed streak is for the relevant master (ordinary, Wilderness or
+Mortimer). A cleared task is marked complete only if the plugin saw that task
+and the appropriate streak increased or a Slayer completion game message
+confirmed it. Cancelling, blocking or storing a task alone is not completion.
+The plugin does not reconstruct earlier assignments or offline completions.
+
+Open **Slayer Rewards** in game to confirm empty lists or refresh your blocks,
+extensions and task unlocks. Blocks are labelled by master, including shared
+lists. An unresolved occupied slot leaves the lists unknown rather than
+reporting a partial or empty list. Equipment, cosmetic rewards and stored tasks
+are not part of this observation.
+
+The plugin sends a baseline, then only changes or an explicit **Sync now**.
+Count-only changes are combined for up to two minutes. New tasks and confirmed
+completions do not wait for that timer. Unchanged lists aren't resent with
+progress. As with diaries, unsent data is in memory only; turning sync off,
+logging out, hopping, changing profiles or disconnecting discards it. The app
+cannot refresh these observations while you are offline.
+
 ## Drop history
 
 Drop history is shared while sync is enabled and paired. Loot Tracker is a
@@ -236,8 +268,8 @@ Drops also carry the count shown in game with a supported reward and its
 activity: boss kill counts, raid completions including mode, Barrows chests and
 clue caskets, plus whether the collection log reported the item as new and
 whether counts were missed between drops. Evidence is collected only while sync
-and a paired capture session are active. Game messages are read locally only to
-find this evidence and are never uploaded or stored. Collection-log chat
+and a paired capture session are active. Game messages are read locally only for
+this evidence and Slayer completion and are never uploaded or stored. Collection-log chat
 settings are recorded as enabled, disabled or unknown. Count coverage follows the
 app's boss, raid-mode and clue-tier registry independently of the rate catalogue.
 The backend selects prior recorded copies and assesses luck; the plugin never

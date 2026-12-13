@@ -44,7 +44,7 @@ public class RuneGlassConfigTest
 			assertTrue(line.length() <= 80);
 		}
 		for (String disclosure : new String[]{"character name/type", "skills/XP", "bird house and farming timers", "quests", "diaries",
-			"bank items", "3D appearance", "valuable drops, kill counts", "collection-log evidence", "versions and IP address",
+			"Slayer progress", "bank items", "3D appearance", "valuable drops, kill counts", "collection-log evidence", "versions and IP address",
 			"RuneGlass, a third-party", "not controlled or verified by RuneLite developers"})
 		{
 			assertTrue(disclosure, warning.contains(disclosure));
@@ -52,6 +52,7 @@ public class RuneGlassConfigTest
 
 		String description = item.description();
 		for (String disclosure : new String[]{"quest states and quest points", "achievement diary progress", "item stack worth at least 50,000 GP",
+			"Slayer includes task monster, master, assigned area and counts", "completion, streak, points, blocks, extensions and task unlocks",
 			"bank item IDs, names, quantities and item details", "only after opening the bank in game",
 			"curated notable reward", "kill count, raid mode, collection-log evidence and notification settings",
 			"Loot Tracker must be enabled", "No raw varbits, game messages, location history, other players or screenshots",

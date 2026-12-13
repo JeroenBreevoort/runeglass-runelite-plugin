@@ -358,6 +358,13 @@ final class RuneGlassPanel extends PluginPanel
 			"Forget client", true, true, true, true));
 	}
 
+	void showSlayerPaused()
+	{
+		onEdt(() -> update("Connected · Slayer sync paused", "PARTIAL",
+			"Skills and XP remain connected. Log out and back in to resume Slayer updates.",
+			"Forget client", true, true, true, true));
+	}
+
 	void showBirdHousePaused()
 	{
 		onEdt(() -> update(
